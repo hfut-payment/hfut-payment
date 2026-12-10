@@ -86,6 +86,7 @@ internal class CampusRecharge(private val app: Context) {
         }
 
         val target = checkTarget()
+        if (!inAppPaymentsAvailable()) return Receipt(PAYMENT_UNAVAILABLE)
         val service = target.service
         val password = secrets.secret(PASSWORD, account)
         require(PIN.matches(password)) { "请重新保存六位支付密码" }
@@ -158,7 +159,7 @@ internal class CampusRecharge(private val app: Context) {
                 ?: return Receipt("学校未返回有效订单号")
             val payment = mapOf("orderid" to order, "paystep" to "2", "paytype" to "CARDTSM", "paytypeid" to service.payType)
             validate()
-            val keyboard = prepare(payment + ("feeitemid" to "261"))
+            val keyboard = prepare(payment + ("feeitemid" to service.item))
                 .body()?.optJSONObject("data")?.optJSONObject("passwordMap")?.takeIf { it.length() == 1 }
                 ?: return Receipt("暂时无法取得支付键盘")
             val uuid = keyboard.keys().next()
@@ -187,6 +188,10 @@ internal class CampusRecharge(private val app: Context) {
         const val PROVIDER_SIGNER = "d0517a68cf443eff7efa88482f63740bbed92c3261e3992d5d1daf8a5faec725"
         const val AUTOMATION = "dev.campusdemo.auto-recharge"
         private const val AUTOMATION_SIGNER = "6059805b8795e1dbe7c89a8d73d737b6e6f95f13a6e52dd0cf7296ae5fbc01e7"
+        // The provider now requires a separately authorized payment signing integration.
+        fun inAppPaymentsAvailable(): Boolean = false
+
+        const val PAYMENT_UNAVAILABLE = "应用内缴费暂不可用，请前往慧新易校缴费。"
         const val PENDING = "充值结果未确认，请核对账单状态"
         private const val PASSWORD = "payment-password"
         private const val PAY_PATH = "/blade-pay/pay"

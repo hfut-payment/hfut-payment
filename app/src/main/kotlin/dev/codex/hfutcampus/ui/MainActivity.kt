@@ -1286,6 +1286,14 @@ class MainActivity : Activity() {
 
     internal fun showRecharge(entry: String, title: String, configure: () -> Unit) {
         val account = runtime.feeProfileKey()
+        if (!CampusRecharge.inAppPaymentsAvailable()) {
+            val page = sheet("前往慧新易校缴费", CampusRecharge.PAYMENT_UNAVAILABLE)
+            page.action("查看学校缴费指南", true, false, Runnable {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://xc.hfut.edu.cn/2027/list.htm")))
+            })
+            page.show()
+            return
+        }
         val revision = runtime.configurationRevision()
         val recharge = CampusRecharge(applicationContext)
         val target = recharge.target(account, entry)

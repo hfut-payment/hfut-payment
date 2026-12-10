@@ -193,8 +193,13 @@ object CampusFees {
         else -> " / 北楼"
     }
 
+    const val XC_ELECTRIC_ITEM = "414"
+    const val XC_NETWORK_ITEM = "417"
+    const val XC_WATER_ITEM = "445"
+    const val HF_ELECTRIC_ITEM = "408"
+
     @JvmStatic fun roomFields(building: String): Map<String, String> =
-        linkedMapOf("type" to "select", "feeitemid" to "1", "campus" to "1sh",
+        linkedMapOf("type" to "select", "feeitemid" to HF_ELECTRIC_ITEM, "campus" to "1sh",
             "level" to if (building.isEmpty()) "1" else "2").apply {
             if (building.isNotEmpty()) {
                 require(choiceId.matches(building))
@@ -216,10 +221,10 @@ object CampusFees {
     @JvmStatic fun fields(kind: Kind, profile: Profile, ac: Boolean): Map<String, String> =
         linkedMapOf("type" to "IEC").apply {
             when (kind) {
-                Kind.NETWORK -> { put("feeitemid", "281"); put("level", "0") }
-                Kind.WATER -> { put("feeitemid", "223"); put("level", "1"); put("telPhone", profile.phone) }
+                Kind.NETWORK -> { put("feeitemid", XC_NETWORK_ITEM); put("level", "0") }
+                Kind.WATER -> { put("feeitemid", XC_WATER_ITEM); put("level", "1"); put("telPhone", profile.phone) }
                 Kind.ELECTRIC -> {
-                    put("feeitemid", if (profile.xuancheng()) "261" else "1")
+                    put("feeitemid", if (profile.xuancheng()) XC_ELECTRIC_ITEM else HF_ELECTRIC_ITEM)
                     put("room", profile.meter(ac))
                     if (profile.hefei()) {
                         put("campus", "1sh"); put("building", profile.meterBuilding(ac)); put("level", "1")

@@ -17,7 +17,9 @@ internal object CommunityBudget {
     class LimitReached : IllegalArgumentException("最近 24 小时累计充值不能超过 $MAX_LABEL")
 
     enum class Service(val key: String, val item: String, val payType: String) {
-        ELECTRIC("electric", "261", "101"), WATER("water", "223", "101"), NETWORK("network", "281", "1");
+        ELECTRIC("electric", CampusFees.XC_ELECTRIC_ITEM, "65"),
+        WATER("water", CampusFees.XC_WATER_ITEM, "65"),
+        NETWORK("network", CampusFees.XC_NETWORK_ITEM, "65");
 
         fun valid(target: String): Boolean = when (this) {
             ELECTRIC -> target.matches(Regex("300(?:10|[1-9])[0-9]{3}[12][12]"))

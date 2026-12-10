@@ -112,12 +112,26 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
         if (!allowed()) throw Failure("login_paused", "请在手机上打开应用登录。", false)
         token = ""
         available = mutableListOf<Account>()
-        val form = LinkedHashMap<String, String>()
-        form.put("username", username)
-        form.put("password", password)
-        form.put("grant_type", "password")
-        form.put("logintype", "sno")
         try {
+            if (password.any { it !in '0'..'9' }) {
+                throw Failure("credentials", "校园卡登录目前需要数字密码。", false)
+            }
+            val challenge = transport.call("GET", LOGIN_KEYBOARD, "", mapOf("order" to "0"), false)
+                .optJSONObject("data")
+            val digits = challenge?.opt("numberKeyboard") as? String
+            val uuid = challenge?.opt("uuid") as? String
+            if (digits == null || digits.length != 10 || digits.toSet() != ('0'..'9').toSet() ||
+                uuid == null || !Regex("[A-Za-z0-9_-]{1,100}").matches(uuid)) {
+                throw Failure("protocol", "校园卡登录键盘暂时不可用，请稍后再试。", true)
+            }
+            if (!allowed()) throw Failure("login_paused", "请在手机上打开应用登录。", false)
+            val mapped = password.map { digits[it - '0'] }.joinToString("")
+            val form = mapOf(
+                "username" to username,
+                "password" to "$mapped" + "$1$" + uuid,
+                "grant_type" to "password",
+                "logintype" to "snoNew"
+            )
             val json = transport.call("POST", "/berserker-auth/oauth/token", "", form, true)
             val raw = json.opt("access_token")
             if (raw !is String || raw.trim { it <= ' ' }.isEmpty()) throw Failure(
@@ -133,7 +147,7 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                 "登录令牌格式不正确。",
                 false
             )
-            token = "bearer " + value
+            token = value
         } catch (error: Failure) {
             if (error.kind == "credentials") blocked = true
             throw error
@@ -392,6 +406,8 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
     }
 
     companion object {
+        internal const val LOGIN_KEYBOARD = "/berserker-secure/keyboard"
+
         private fun auth(): Failure {
             return Failure("auth", "校园卡登录已失效。", false)
         }

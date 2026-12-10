@@ -208,6 +208,7 @@ internal class CommunityRuntime(
     private fun spend(
         plugin: PluginBundle, spec: CommunitySpec, store: CommunityStore, effect: JSONObject
     ): JSONObject {
+        check(CampusRecharge.inAppPaymentsAvailable()) { CampusRecharge.PAYMENT_UNAVAILABLE }
         val profile = requireNotNull(spec.spend)
         val approved = requireNotNull(approval) { "此操作需要用户批准充值" }
         val service = approved.service
@@ -257,7 +258,7 @@ internal class CommunityRuntime(
                 require(form.keys().asSequence().all { it in setOf(profile.orderField, "paystep", "paytype", "paytypeid", "feeitemid") })
                 require(form.getString(profile.orderField) == order)
                 require(form.optString("paystep") == "2" && form.optString("paytype") == "CARDTSM" &&
-                    form.optString("paytypeid") == service.payType && form.optString("feeitemid") == "261" && !form.has("uuid"))
+                    form.optString("paytypeid") == service.payType && form.optString("feeitemid") == service.item && !form.has("uuid"))
                 val response = fetch(plugin, spec, request, true)
                 if (response.optInt("status") in 200..299) {
                     val keys = response.optJSONObject("body")?.optJSONObject("data")?.optJSONObject("passwordMap")
