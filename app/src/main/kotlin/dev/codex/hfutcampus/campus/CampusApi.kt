@@ -120,7 +120,7 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                 .optJSONObject("data")
             val digits = challenge?.opt("numberKeyboard") as? String
             val uuid = challenge?.opt("uuid") as? String
-            if (digits == null || digits.length != 10 || digits.toSet() != ('0'..'9').toSet() ||
+            if (digits == null || digits.length != 10 || digits.toSet().size != 10 || digits.any { it !in '!'..'~' } ||
                 uuid == null || !Regex("[A-Za-z0-9_-]{1,100}").matches(uuid)) {
                 throw Failure("protocol", "校园卡登录键盘暂时不可用，请稍后再试。", true)
             }
