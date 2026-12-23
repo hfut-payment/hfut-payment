@@ -7,6 +7,7 @@ The companion implementation and adapted connection flow are licensed under AGPL
 - ZXing core 3.5.3, Apache-2.0: https://github.com/zxing/zxing . Used for QR encoding in the unified APK. See licenses/ZXing-LICENSE.
 - Material Components for Android 1.14.0, Apache-2.0: https://github.com/material-components/material-components-android . Supplies Material 3 controls for the Android host.
 - org.json JSON-java 20240303: https://github.com/stleary/JSON-java . Used only by JVM tests, not shipped in the Android APK; Android supplies org.json at runtime.
+- [Chiu-xaH/HFUT-Schedule](https://github.com/Chiu-xaH/HFUT-Schedule/tree/99e0732f12409cb368bdbb639e022bca3afcd41e), Apache-2.0. We consulted the public HuiXin service and response definitions for campus fees, statement search, and checkout compatibility. The test variant uses synthetic local fixtures.
 
 Pinned binary SHA-256 values are enforced by Gradle's `checkPaymentInputs` task. Private signing keys, local passwords, remembered account files, payment codes and tokens are excluded from release source archives.
 

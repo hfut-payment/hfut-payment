@@ -239,6 +239,7 @@ object CampusFees {
     private val trafficAmount = Regex("($NUMBER)\\s*(B|KB|MB|GB|KiB|MiB|GiB)?", RegexOption.IGNORE_CASE)
     private val centsPattern = Regex(NUMBER)
     private val annotations = Regex("[（(]")
+    private val unitSuffix = Regex("""[（(]\s*(元|度|千瓦时|kWh|B|KB|MB|GB|KiB|MiB|GiB)\s*[）)]$""", RegexOption.IGNORE_CASE)
     private val binaryGiB = BigDecimal.valueOf(1073741824)
 
     @JvmStatic @Throws(CampusApi.Failure::class)
@@ -271,7 +272,7 @@ object CampusFees {
             // Some meters include “房间号:… 剩余金额:…” in a single field.
             val combined = Regex(Regex.escape(key) + "\\s*[:：]\\s*((?:[¥￥]\\s*)?$NUMBER" +
                 "(?:\\s*(?:元|kWh|度|千瓦时))?)(?![\\d.])", RegexOption.IGNORE_CASE)
-            val direct = clean(label(display, key)).trimStart(':', '：').trim()
+            val direct = quantity(display, key).trimStart(':', '：').trim()
             val match = amount.matchEntire(direct)
                 ?: display.keys().asSequence()
                     .mapNotNull { combined.find(label(display, it))?.groupValues?.get(1) }
@@ -305,7 +306,7 @@ object CampusFees {
         val estimated = free == null && used != null
         if (estimated) free = (monthly - used).max(BigDecimal.ZERO)
         val exhausted = free?.signum() == 0 || monthly.signum() == 0
-        val cash = amount.matchEntire(clean(label(display, "储值余额")))
+        val cash = amount.matchEntire(quantity(display, "储值余额"))
             ?.takeIf { it.groups[2]?.value.let { unit -> unit == null || unit == "元" } }
             ?.let { money(it.groupValues[1].toBigDecimal(), 2) }
         val detail = linkedMapOf<String, String>()
@@ -336,7 +337,7 @@ object CampusFees {
 
     private fun traffic(display: JSONObject, vararg names: String): BigDecimal? {
         for (key in names) {
-            val match = trafficAmount.matchEntire(clean(label(display, key))) ?: continue
+            val match = trafficAmount.matchEntire(quantity(display, key)) ?: continue
             val n = match.groupValues[1].toBigDecimal()
             if (n.signum() < 0) continue
             // HuiXin's bare flow counter is MiB; explicit SI prefixes retain SI meaning.
@@ -359,8 +360,8 @@ object CampusFees {
     private fun card(response: JSONObject, selected: String): Reading {
         val cards = response.optJSONObject("data")?.optJSONArray("card") ?: throw unavailable()
         val eligible = (0 until cards.length()).mapNotNull { cards.optJSONObject(it) }
-            .filter { it.optString("account").isNotEmpty() && it.optInt("lostflag", 0) != 1 }
-        val row = eligible.firstOrNull { "card:" + it.optString("account") == selected }
+            .filter { CampusApi.usableCard(it) }
+        val row = eligible.singleOrNull { "card:" + CampusApi.field(it, "account") == selected }
             ?: eligible.singleOrNull()?.takeUnless { selected.startsWith("card:") }
             ?: if (eligible.isEmpty()) throw unavailable()
             else throw CampusApi.Failure("fee_account", "请在账户里选定实体卡", false)
@@ -387,6 +388,22 @@ object CampusFees {
     private fun money(n: BigDecimal, digits: Int) = "¥" + decimal(n, digits)
     private fun decimal(n: BigDecimal, digits: Int) = n.setScale(digits, RoundingMode.HALF_UP).toPlainString()
     private fun clean(text: String) = text.split(annotations, limit = 2)[0].trim()
+
+    // A unit can be attached either to the field name or to its value. Never treat a labelled GiB value as MiB.
+    private fun quantity(obj: JSONObject, name: String): String {
+        val key = if (obj.has(name)) name else obj.keys().asSequence().singleOrNull {
+            unitSuffix.replace(it, "").trim() == name
+        } ?: return ""
+        val raw = label(obj, key)
+        val value = clean(raw)
+        val keyUnit = unitSuffix.find(key)?.groupValues?.get(1)
+        val valueUnit = unitSuffix.find(raw)?.groupValues?.get(1)
+        if (keyUnit != null && valueUnit != null && !keyUnit.equals(valueUnit, true)) return ""
+        val unit = valueUnit ?: keyUnit ?: return value
+        if (centsPattern.matches(value)) return "$value $unit"
+        return value.takeIf { it.endsWith(unit, ignoreCase = true) }.orEmpty()
+    }
+
     private fun label(obj: JSONObject, key: String) = when (val value = obj.opt(key)) {
         is String, is Number -> value.toString().trim().takeIf { it.length <= 240 }.orEmpty()
         else -> ""

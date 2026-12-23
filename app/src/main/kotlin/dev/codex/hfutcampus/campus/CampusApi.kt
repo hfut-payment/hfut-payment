@@ -142,7 +142,8 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
             var value = raw.trim { it <= ' ' }
             while (value.lowercase().startsWith("bearer ")) value =
                 value.substring(7).trim { it <= ' ' }
-            if (value.isEmpty() || value.contains("\r") || value.contains("\n")) throw Failure(
+            if (value.isEmpty() || value.length > 8192 || value.any { it !in '!'..'~' } ||
+                value.equals("null", ignoreCase = true) || value.equals("bearer", ignoreCase = true)) throw Failure(
                 "protocol",
                 "登录令牌格式不正确。",
                 false
@@ -180,7 +181,7 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                         mutableMapOf<String, String>(),
                         false
                     )
-                    available = Collections.unmodifiableList<Account?>(accounts(listing, branch))
+                    available = Collections.unmodifiableList(accounts(listing, branch))
                 }
                 val accounts = available
                 if (accounts.isEmpty()) throw Failure(
@@ -188,14 +189,13 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                     "没有可用账户，请检查卡片或切换账户接口。",
                     false
                 )
-                var account: Account? = null
-                for (a in accounts) if (a.id == selected) account = a
-                if (!selected.isEmpty() && account == null) throw Failure(
+                val match = if (selected.isEmpty()) accounts.first() else accounts.singleOrNull { it.id == selected }
+                if (match == null || accounts.count { it.id == match.id } != 1) throw Failure(
                     "account",
                     "所选账户已不可用，请在手机重新选择。",
                     false
                 )
-                if (account == null) account = accounts.get(0)
+                val account = match
                 val args = LinkedHashMap<String, String>()
                 args.put("account", account.account)
                 args.put("payacc", account.payacc)
@@ -216,7 +216,7 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                     false
                 )
                 val code = codes.opt(0) as String
-                if (code.isEmpty() || code.length > 2048) throw Failure(
+                if (code.isBlank() || code.length > 2048 || code.any(Char::isISOControl)) throw Failure(
                     "protocol",
                     "付款码格式不正确。",
                     false
@@ -261,7 +261,7 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
         if (!unavailable.isEmpty()) throw Failure("fee_configuration", unavailable, false)
         val card = kind == CampusFees.Kind.CARD
         val path =
-            if (card) "/berserker-app/ykt/tsm/getCampusCards" else "/charge/feeitem/getThirdData"
+            if (card) CARDS else FEE
         val fields: Map<String, String> =
             if (card) mutableMapOf<String, String>() else fields(kind, profile, ac)
         var selectedCard = if (selected.startsWith("card:")) selected else ""
@@ -284,13 +284,12 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
     @Synchronized
     @Throws(Failure::class)
     fun queryRooms(building: String): List<RoomOption> {
-        return rooms(feeRequest("POST", "/charge/feeitem/getThirdData", roomFields(building)))
+        return rooms(feeRequest("POST", FEE, roomFields(building)))
     }
 
     @Synchronized
-    internal fun queryBills(page: Int): CampusBills.Page {
-        require(page in 1..CampusBills.MAX_PAGE)
-        val fields = mapOf("current" to page.toString(), "size" to CampusBills.PAGE_SIZE.toString())
+    internal fun queryBills(page: Int, keyword: String = ""): CampusBills.Page {
+        val fields = CampusBills.query(page, keyword)
         return CampusBills.parse(feeRequest("GET", CampusBills.PATH, fields), page)
     }
 
@@ -317,7 +316,7 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
             } catch (failure: Failure) {
                 if ("auth" != failure.kind) throw failure
                 token = ""
-                if (attempt != 0) throw failure
+                if (attempt != 0) throw Failure("auth_conflict", "重新登录后会话仍不可用，请重新登录校园卡。", false)
                 if (approvedJob != null) login(approvedJob) else recoverLogin()
             }
             attempt++
@@ -326,7 +325,7 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
 
     @Synchronized
     internal fun verifyCommunityJobSession(approvedJob: () -> Boolean) {
-        feeRequest("GET", "/berserker-app/ykt/tsm/getCampusCards", emptyMap(), approvedJob)
+        feeRequest("GET", CARDS, emptyMap(), approvedJob)
     }
 
     @Synchronized
@@ -353,8 +352,10 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                 val url = URL("http://121.251.19.62" + path + "?" + encode(query))
                 connection = url.openConnection() as HttpURLConnection?
                 connection!!.setInstanceFollowRedirects(false)
+                connection.useCaches = false
+                connection.setRequestProperty("Cache-Control", "no-store")
                 val fees =
-                    path.endsWith("/getCampusCards") || path == "/charge/feeitem/getThirdData"
+                    path == CARDS || path == FEE
                 connection.setConnectTimeout(if (fees) 4000 else 10000)
                 connection.setReadTimeout(if (fees) 4000 else 10000)
                 connection.setRequestMethod(method)
@@ -376,13 +377,9 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                         "Content-Type",
                         "application/x-www-form-urlencoded"
                     )
-                    connection.getOutputStream().use { stream ->
-                        stream.write(
-                            encode(values).toByteArray(
-                                StandardCharsets.UTF_8
-                            )
-                        )
-                    }
+                    val form = encode(values).toByteArray(StandardCharsets.UTF_8)
+                    connection.setFixedLengthStreamingMode(form.size)
+                    connection.outputStream.use { it.write(form) }
                 }
                 val status = connection.getResponseCode()
                 val input =
@@ -407,13 +404,30 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
 
     companion object {
         internal const val LOGIN_KEYBOARD = "/berserker-secure/keyboard"
+        internal const val CARDS = "/berserker-app/ykt/tsm/getCampusCards"
+        internal const val FEE = "/charge/feeitem/getThirdData"
+
+        /** Only identifiers suitable for the existing campus account form. */
+        internal fun field(row: JSONObject, key: String): String? {
+            val raw = row.opt(key)
+            if (raw !is String && raw !is Number) return null
+            return raw.toString().trim().takeIf {
+                it.isNotEmpty() && it.length <= 128 && !it.equals("null", true) && it.none(Char::isISOControl)
+            }
+        }
+
+        internal fun usableCard(row: JSONObject): Boolean {
+            val flag = row.opt("lostflag")
+            return field(row, "account") != null &&
+                (flag == null || flag == JSONObject.NULL || flag == false || flag.toString() == "0")
+        }
 
         private fun auth(): Failure {
             return Failure("auth", "校园卡登录已失效。", false)
         }
 
-        fun accounts(payload: JSONObject, branch: String): MutableList<Account?> {
-            val out: MutableList<Account?> = ArrayList<Account?>()
+        fun accounts(payload: JSONObject, branch: String): MutableList<Account> {
+            val out = ArrayList<Account>()
             if (branch == "codebarPayinfo") {
                 val rows = payload.optJSONArray("data")
                 if (rows == null) return out
@@ -421,19 +435,15 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                     val row = rows.optJSONObject(i)
                     if (row == null) continue
                     val code = row.optString("code")
-                    if ((code != "CARD" && code != "ACCOUNT") || row.optInt(
-                            "lostflag",
-                            0
-                        ) == 1
-                    ) continue
-                    if (row.isNull("account") || row.isNull("payacc") || row.isNull("paytype")) continue
+                    if ((code != "CARD" && code != "ACCOUNT") || !usableCard(row)) continue
+                    val account = field(row, "account") ?: continue
+                    val payacc = field(row, "payacc") ?: continue
+                    val paytype = field(row, "paytype") ?: continue
                     out.add(
                         Account(
-                            row.optString("id", i.toString()),
+                            field(row, "id") ?: i.toString(),
                             if (code == "CARD") "校园卡" else "电子账户",
-                            row.optString("account"),
-                            row.optString("payacc"),
-                            row.optString("paytype")
+                            account, payacc, paytype
                         )
                     )
                 }
@@ -443,9 +453,9 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                 if (rows == null) return out
                 for (i in 0..<rows.length()) {
                     val row = rows.optJSONObject(i)
-                    if (row == null || row.optInt("lostflag", 0) == 1) continue
-                    val account = row.optString("account")
-                    if (!account.isEmpty()) out.add(
+                    if (row == null || !usableCard(row)) continue
+                    val account = field(row, "account") ?: continue
+                    out.add(
                         Account(
                             "card:" + account,
                             "校园卡",
@@ -459,15 +469,14 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                     for (j in 0..<subs.length()) {
                         val sub = subs.optJSONObject(j)
                         if (sub == null) continue
-                        val type = sub.optString("type")
-                        val pair: Array<String?> =
-                            type.split("-".toRegex(), limit = 2).toTypedArray()
-                        if (pair.size == 2 && !pair[0]!!.isEmpty() && !pair[1]!!.isEmpty()) out.add(
+                        val type = field(sub, "type") ?: continue
+                        val pair = type.split("-", limit = 2)
+                        if (pair.size == 2 && pair.all { it.isNotBlank() }) out.add(
                             CampusApi.Account(
                                 "account:" + type,
                                 "电子账户",
-                                pair[0]!!,
-                                pair[1]!!,
+                                pair[0],
+                                pair[1],
                                 "1"
                             )
                         )
@@ -525,12 +534,24 @@ class CampusApi(private val transport: Transport, private val clock: Clock) {
                 "登录失败，请核对学号和校园卡密码。",
                 false
             )
-            if (http >= 400 || (code.isNotEmpty() && code != "200" && code != "0") || json.opt("success") == false) throw Failure(
+            if (http !in 200..299 || !successfulResponse(json)) throw Failure(
                 "business",
                 "校园卡接口拒绝请求，请检查卡片状态。",
                 false
             )
             return json
+        }
+
+        // Some read endpoints omit both flags. An explicit negative result always wins over stale data.
+        internal fun successfulResponse(json: JSONObject): Boolean {
+            if (!json.isNull("error") || json.has("code") && json.optString("code") !in setOf("200", "0")) return false
+            if (!json.has("success")) return true
+            return when (val value = json.opt("success")) {
+                true -> true
+                is String -> value.equals("true", true) || value == "1"
+                is Number -> value.toString() == "1"
+                else -> false
+            }
         }
 
         fun encode(values: Map<String, String>): String {

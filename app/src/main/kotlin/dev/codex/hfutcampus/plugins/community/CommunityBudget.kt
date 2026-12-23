@@ -13,6 +13,11 @@ internal object CommunityBudget {
     private const val DAY = 24 * 60 * 60 * 1000L
     private const val PREFS = "community-spend-v2"
     private val submissions = mutableMapOf<String, String>()
+    private val orderId = Regex("[A-Za-z0-9_-]{1,100}")
+
+    data class Pending(val order: String, val cents: Int, val time: Long) {
+        val amount: String get() = BigDecimal.valueOf(cents.toLong(), 2).toPlainString()
+    }
 
     class LimitReached : IllegalArgumentException("最近 24 小时累计充值不能超过 $MAX_LABEL")
 
@@ -38,6 +43,12 @@ internal object CommunityBudget {
             WATER -> "undefined：$target"
             NETWORK -> "undefined：undefined"
         }
+
+        fun destination(target: String): String = when (this) {
+            ELECTRIC -> CampusFees.xcRoomLabel(target) + if (target.endsWith("2")) " · 空调用电" else " · 常规用电"
+            WATER -> "洗浴账户 · 手机尾号 " + target.takeLast(4)
+            NETWORK -> "当前登录账户的校园网"
+        }
     }
 
     data class Approval(
@@ -45,11 +56,7 @@ internal object CommunityBudget {
         val service: Service = Service.ELECTRIC
     ) {
         val amount: String get() = BigDecimal.valueOf(cents.toLong(), 2).toPlainString()
-        val destination: String get() = when (service) {
-            Service.ELECTRIC -> CampusFees.xcRoomLabel(room) + if (room.endsWith("2")) " · 空调用电" else " · 常规用电"
-            Service.WATER -> "洗浴账户 · 手机尾号 " + room.takeLast(4)
-            Service.NETWORK -> "当前登录账户的校园网"
-        }
+        val destination: String get() = service.destination(room)
     }
 
     fun approval(account: String, values: JSONObject, target: JSONObject? = null): Approval {
@@ -70,6 +77,8 @@ internal object CommunityBudget {
 
     @Synchronized
     fun reserve(context: Context, approval: Approval, order: String) {
+        require(approval.account.isNotBlank() && approval.service.valid(approval.room) && orderId.matches(order))
+        require(approval.account !in submissions) { "充值正在提交，请稍后核对账单" }
         val recent = checkAvailable(context, approval)
         require(recent.none { it.optString("order") == order }) { "此订单已经提交" }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -93,29 +102,59 @@ internal object CommunityBudget {
     }
 
     internal fun checkAvailable(entries: JSONArray, now: Long, cents: Int): List<JSONObject> {
+        require(cents in 1..MAX_CENTS)
         val recent = (0 until entries.length()).map { entries.getJSONObject(it) }
             .filter { it.optBoolean("unknown") || now - it.getLong("time") < DAY }
         require(recent.none { it.optBoolean("unknown") }) { "上笔充值结果待确认，请先核对学校账单" }
-        if (recent.sumOf { it.getInt("cents") } + cents > MAX_CENTS) throw LimitReached()
+        val spent = recent.sumOf { it.getLong("cents").also { amount -> require(amount in 1L..MAX_CENTS.toLong()) } }
+        if (spent + cents > MAX_CENTS) throw LimitReached()
         return recent
     }
 
+    private fun entries(context: Context, account: String) =
+        JSONArray(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(account, "[]"))
+
+    internal fun unresolved(entries: JSONArray): List<Pending> =
+        (0 until entries.length()).map { entries.getJSONObject(it) }.filter { it.optBoolean("unknown") }
+            .map { Pending(it.getString("order"), it.getInt("cents"), it.getLong("time")) }
+
     @Synchronized
-    fun acknowledge(context: Context, account: String, order: String? = null) {
-        require(order != null || account !in submissions) { "充值正在提交，请稍后核对账单" }
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val entries = JSONArray(prefs.getString(account, "[]"))
-        for (i in 0 until entries.length()) {
-            val item = entries.getJSONObject(i)
-            if (order == null || order == item.getString("order")) item.put("unknown", false)
+    fun awaitingReview(context: Context, account: String): List<Pending> = unresolved(entries(context, account))
+
+    // A stale confirmation dialog must never clear a later order, even on the same account.
+    internal fun markReviewed(entries: JSONArray, expected: Pending) {
+        require(unresolved(entries).count { it == expected } == 1) { "订单状态已变化，请重新核对" }
+        val item = (0 until entries.length()).map { entries.getJSONObject(it) }.single {
+            it.optBoolean("unknown") && it.getString("order") == expected.order &&
+                it.getInt("cents") == expected.cents && it.getLong("time") == expected.time
         }
+        item.put("unknown", false)
+    }
+
+    @Synchronized
+    fun review(context: Context, account: String, expected: Pending) {
+        require(account !in submissions) { "充值正在提交，请稍后核对账单" }
+        val entries = entries(context, account)
+        markReviewed(entries, expected)
+        save(context, account, entries)
+    }
+
+    @Synchronized
+    fun acknowledge(context: Context, account: String, order: String) {
+        require(submissions[account] == order)
+        val entries = entries(context, account)
+        markReviewed(entries, unresolved(entries).single { it.order == order })
+        save(context, account, entries)
+    }
+
+    private fun save(context: Context, account: String, entries: JSONArray) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         check(prefs.edit().putString(account, entries.toString()).commit())
     }
 
     @Synchronized
     fun pending(context: Context, account: String): Boolean {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val entries = JSONArray(prefs.getString(account, "[]"))
+        val entries = entries(context, account)
         return (0 until entries.length()).any { entries.getJSONObject(it).optBoolean("unknown") }
     }
 }

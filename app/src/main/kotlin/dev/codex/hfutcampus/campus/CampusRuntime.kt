@@ -708,12 +708,12 @@ class CampusRuntime {
         })
     }
 
-    internal fun requestBills(page: Int, completion: (Result<CampusBills.Page>) -> Unit) {
+    internal fun requestBills(page: Int, keyword: String = "", completion: (Result<CampusBills.Page>) -> Unit) {
         val expected = configurationRevision()
         worker.execute {
             val result = runCatching {
                 check(expected == configurationRevision() && isConfigured && canFetch()) { "请先登录校园卡" }
-                api.queryBills(page)
+                api.queryBills(page, keyword)
             }
             (result.exceptionOrNull() as? CampusApi.Failure)?.let { sessionLost(expected, it.kind) }
             main.post {

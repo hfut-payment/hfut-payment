@@ -1,0 +1,62 @@
+package dev.codex.hfutcampus
+
+import org.json.JSONObject
+
+/**
+ * Adapts verified HuiXin responses to the shared checkout. The provider owns the application
+ * identity, signing and transport. It must validate the destination against the user's approval.
+ * No arbitrary HTTP endpoint or application credential is accepted from Android settings or HFP.
+ */
+internal class HuiXinPaymentChannel(private val client: AuthorizedClient) : CampusRecharge.PaymentChannel {
+    /** Only the host Application in a provisioned build can implement this binding. */
+    interface Provider {
+        val huiXinClient: AuthorizedClient?
+    }
+
+    interface AuthorizedClient {
+        val supportsAutomatic: Boolean
+
+        fun order(session: String, approval: CommunityBudget.Approval, destination: JSONObject): JSONObject
+        fun keyboard(session: String, order: String, service: CommunityBudget.Service): JSONObject
+
+        // Only a final, provider-verified result is a settlement. A request acknowledgement is not sufficient.
+        fun settle(session: String, order: String, approval: CommunityBudget.Approval,
+                   keyboardId: String, mappedPassword: String): Settlement?
+    }
+
+    class Settlement(val order: String, val approval: CommunityBudget.Approval, val paid: Boolean)
+
+    override val supportsAutomatic get() = client.supportsAutomatic
+
+    fun isCurrent(provider: Provider?) = provider?.huiXinClient === client
+
+    override fun createOrder(session: String, approval: CommunityBudget.Approval, destination: JSONObject): String? {
+        val account = JSONObject(destination.toString())
+        val data = client.order(session, approval, account).acceptedData() ?: return null
+        val id = data.opt("orderid") as? String ?: return null
+        return id.takeIf { !id.equals("null", ignoreCase = true) && (!data.has("orderId") || data.opt("orderId") == id) }
+    }
+
+    override fun keyboard(session: String, order: String, service: CommunityBudget.Service): CampusRecharge.Keyboard? {
+        val data = client.keyboard(session, order, service).acceptedData() ?: return null
+        if (listOf("orderid", "orderId").any { data.has(it) && data.opt(it) != order }) return null
+        val keys = data.optJSONObject("passwordMap")?.takeIf { it.length() == 1 } ?: return null
+        val id = keys.keys().next()
+        val digits = keys.opt(id) as? String ?: return null
+        return CampusRecharge.Keyboard(id, digits)
+    }
+
+    override fun confirm(session: String, order: String, approval: CommunityBudget.Approval,
+                         keyboardId: String, mappedPassword: String): CampusRecharge.Confirmation {
+        val settlement = client.settle(session, order, approval, keyboardId, mappedPassword)
+        return if (settlement != null && settlement.paid && settlement.order == order && settlement.approval == approval)
+            CampusRecharge.Confirmation.PAID else CampusRecharge.Confirmation.UNKNOWN
+    }
+
+    private fun JSONObject.acceptedData(): JSONObject? =
+        if (opt("success") == true && CampusApi.successfulResponse(this)) optJSONObject("data") else null
+
+    companion object {
+        fun from(provider: Provider?): HuiXinPaymentChannel? = provider?.huiXinClient?.let(::HuiXinPaymentChannel)
+    }
+}

@@ -74,6 +74,21 @@ android {
         buildTypes.release.signingConfig signingConfigs.release
     }
 
+    // Install alongside the stable client. No production update prompts, telemetry or signing credentials.
+    buildTypes {
+        huixinTest {
+            initWith debug
+            applicationIdSuffix '.huixintest'
+            matchingFallbacks = ['debug']
+            signingConfig signingConfigs.debug
+            buildConfigField 'String', 'DAILY_USAGE_URL', '""'
+            buildConfigField 'String', 'DAILY_USAGE_KEY', '""'
+            buildConfigField 'String', 'APP_UPDATE_FEED', '""'
+            buildConfigField 'String', 'APP_UPDATE_MIRROR', '""'
+            buildConfigField 'boolean', 'BAND_SUPPORTED', 'false'
+        }
+    }
+
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/paymentAssets'))
     sourceSets.main.kotlin.srcDir(withBand ? 'src/withBand/kotlin' : 'src/withoutBand/kotlin')
     if (withBand) sourceSets.main.assets.srcDir('src/withBand/assets')

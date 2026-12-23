@@ -10,6 +10,16 @@ internal object CampusBills {
     const val PATH = "/berserker-search/search/personal/turnover"
     const val PAGE_SIZE = 30
     const val MAX_PAGE = Int.MAX_VALUE / PAGE_SIZE
+    const val MAX_KEYWORD = 60
+
+    fun query(page: Int, keyword: String): Map<String, String> {
+        require(page in 1..MAX_PAGE)
+        val term = keyword.trim()
+        require(term.length <= MAX_KEYWORD && term.none(Char::isISOControl))
+        return linkedMapOf("current" to page.toString(), "size" to PAGE_SIZE.toString()).apply {
+            if (term.isNotEmpty()) put("info", term)
+        }
+    }
 
     data class Bill(
         val title: String,
@@ -38,15 +48,18 @@ internal object CampusBills {
         val credit: Boolean get() = (amountCents ?: 0) > 0 && isIncome(type, title)
     }
 
-    data class Page(val current: Int, val rows: List<Bill>, val total: Long) {
-        val hasNext get() = current < MAX_PAGE && current.toLong() * PAGE_SIZE < total
+    data class Page(val current: Int, val rows: List<Bill>, val total: Long, val size: Int = PAGE_SIZE) {
+        val hasNext get() = rows.isNotEmpty() && current < MAX_PAGE && current.toLong() * size < total
     }
 
     fun parse(response: JSONObject, page: Int): Page {
         val data = response.optJSONObject("data") ?: invalid()
         val records = data.optJSONArray("records") ?: invalid()
         val total = integer(data.opt("total"))?.takeIf { it >= 0 } ?: invalid()
-        if (records.length() > PAGE_SIZE) invalid()
+        if (data.has("current") && integer(data.opt("current")) != page.toLong()) invalid()
+        val size = if (data.has("size")) integer(data.opt("size"))?.takeIf { it in 1L..PAGE_SIZE.toLong() }
+            ?.toInt() ?: invalid() else PAGE_SIZE
+        if (records.length() > size) invalid()
         val rows = List(records.length()) { index ->
             val row = records.optJSONObject(index) ?: invalid()
             val type = row.text("turnoverType", 40)
@@ -59,9 +72,10 @@ internal object CampusBills {
                 else -> cents
             }
             Bill(description.ifEmpty { type.ifEmpty { "校园卡交易" } }, type, signed,
-                row.text("jndatetimeStr", 40), row.text("effectdateStr", 40), row.text("orderId", 128))
+                row.text("jndatetimeStr", 40), row.text("effectdateStr", 40),
+                CampusApi.field(row, "orderId") ?: CampusApi.field(row, "orderid").orEmpty())
         }.sortedByDescending { it.transactionTime.ifEmpty { it.postedTime } }
-        return Page(page, rows, total)
+        return Page(page, rows, total, size)
     }
 
     private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")

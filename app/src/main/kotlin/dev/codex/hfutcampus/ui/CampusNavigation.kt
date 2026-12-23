@@ -24,6 +24,7 @@ import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.annotation.RequiresApi
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.shape.MaterialShapeDrawable
 import kotlin.math.abs
@@ -358,6 +359,7 @@ class CampusNavigation(
         }
     }
 
+    @RequiresApi(34)
     private fun animationCallback(): OnBackInvokedCallback = object : OnBackAnimationCallback {
         override fun onBackStarted(event: BackEvent) {
             if (closing || home()) return

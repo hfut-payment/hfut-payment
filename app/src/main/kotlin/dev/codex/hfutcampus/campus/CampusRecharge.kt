@@ -25,6 +25,18 @@ internal class CampusRecharge(private val app: Context) {
         fun canAfford(cents: Int): Boolean = afterSettlement?.let { it >= cents } == true
     }
 
+    internal interface PaymentChannel {
+        val supportsAutomatic: Boolean
+
+        fun createOrder(session: String, approval: CommunityBudget.Approval, destination: JSONObject): String?
+        fun keyboard(session: String, order: String, service: CommunityBudget.Service): Keyboard?
+        fun confirm(session: String, order: String, approval: CommunityBudget.Approval,
+                    keyboardId: String, mappedPassword: String): Confirmation
+    }
+
+    internal data class Keyboard(val id: String, val digits: String)
+    internal enum class Confirmation { PAID, UNKNOWN }
+
     private val runtime = CampusRuntime.get(app)
     private val secrets = CommunityStore(app, PROVIDER, PROVIDER_SIGNER)
 
@@ -34,6 +46,7 @@ internal class CampusRecharge(private val app: Context) {
         require(runtime.isConfigured && account.isNotBlank() && account == runtime.feeProfileKey()) { "请先登录校园卡" }
         if (value == null) secrets.deleteSecret(PASSWORD)
         else {
+            check(inAppPaymentsAvailable(app)) { PAYMENT_UNAVAILABLE }
             require(PIN.matches(value)) { "请输入六位支付密码" }
             secrets.saveSecret(PASSWORD, value, account)
         }
@@ -61,6 +74,7 @@ internal class CampusRecharge(private val app: Context) {
         val card = card(session) ?: error("无法确认校园卡余额")
         check(alive() && revision == runtime.configurationRevision())
         val fee = fee(session, target) ?: error("暂时无法查询这项余额")
+        check(alive() && revision == runtime.configurationRevision() && account == runtime.feeProfileKey())
         return JSONObject().put("card", card.actual).put("cardPending", card.pending ?: JSONObject.NULL)
             .put("cardAfterSettlement", card.afterSettlement ?: JSONObject.NULL)
             .put("balanceMilli", balanceMilli(target.service, fee) ?: JSONObject.NULL)
@@ -86,7 +100,9 @@ internal class CampusRecharge(private val app: Context) {
         }
 
         val target = checkTarget()
-        if (!inAppPaymentsAvailable()) return Receipt(PAYMENT_UNAVAILABLE)
+        val provider = app.applicationContext as? HuiXinPaymentChannel.Provider
+        val channel = HuiXinPaymentChannel.from(provider) ?: return Receipt(PAYMENT_UNAVAILABLE)
+        if (rule != null && !channel.supportsAutomatic) return Receipt(AUTOMATIC_UNAVAILABLE)
         val service = target.service
         val password = secrets.secret(PASSWORD, account)
         require(PIN.matches(password)) { "请重新保存六位支付密码" }
@@ -98,31 +114,32 @@ internal class CampusRecharge(private val app: Context) {
         checkTarget()
         val fee = fee(session, target) ?: return Receipt("暂时无法查询充值账户")
         if (rule != null) {
-            val limits = rule.getJSONObject("limits")
-            val threshold = limits.getLong("cardAfterSettlementAbove")
-            val below = limits.getLong("belowMilli")
-            require(threshold >= 0 && below >= 0)
             val balance = balanceMilli(service, fee) ?: return Receipt("暂时无法确认这项余额")
-            if (available <= threshold || balance >= below) return Receipt("重新核对后，充值条件未满足")
+            if (!automaticEligible(channel, approval, rule, available, balance)) return Receipt("重新核对后，充值条件未满足")
         }
         val destination = fee.optJSONObject("map")?.optJSONObject("data")?.takeIf { it.length() > 0 }
             ?: return Receipt("学校未返回充值账户信息")
-        return placeOrder(approval, destination, password, { checkTarget() },
-            { form -> request(session, PAY_PATH, "POST", form) },
-            { order, form ->
-                val commitSession = session(account, revision, alive)
-                checkTarget()
-                CommunityBudget.reserve(app, approval, order)
-                try {
-                    val response = request(commitSession, PAY_PATH, "POST", form)
-                    if (confirmed(response)) CommunityBudget.acknowledge(app, account, order)
-                    response
-                } catch (_: Exception) {
-                    JSONObject()
-                } finally {
-                    CommunityBudget.endSubmission(account, order)
-                }
-            })
+        return placeOrder(channel, session, approval, destination, password, {
+            checkTarget()
+            check(channel.isCurrent(provider)) { PAYMENT_UNAVAILABLE }
+            check(rule == null || channel.supportsAutomatic) { AUTOMATIC_UNAVAILABLE }
+        }) { order, confirm ->
+            val commitSession = session(account, revision, alive)
+            checkTarget()
+            check(commitSession == session && secrets.secret(PASSWORD, account) == password) {
+                "登录会话或支付设置已变化，请重新确认"
+            }
+            CommunityBudget.reserve(app, approval, order)
+            try {
+                val result = confirm(commitSession)
+                if (result == Confirmation.PAID) CommunityBudget.acknowledge(app, account, order)
+                result
+            } catch (_: Exception) {
+                Confirmation.UNKNOWN
+            } finally {
+                CommunityBudget.endSubmission(account, order)
+            }
+        }
     }
 
     private fun session(account: String, revision: Long, alive: () -> Boolean): String {
@@ -131,70 +148,86 @@ internal class CampusRecharge(private val app: Context) {
     }
 
     private fun card(session: String): Card? {
-        val rows = request(session, "/berserker-app/ykt/tsm/getCampusCards", "GET").body()
+        val rows = request(session, CampusApi.CARDS, "GET").body()
             ?.optJSONObject("data")?.optJSONArray("card") ?: return null
         val card = (0 until rows.length()).mapNotNull(rows::optJSONObject)
-            .filter { it.optString("account").isNotBlank() && it.optInt("lostflag") != 1 }
+            .filter { CampusApi.usableCard(it) }
             .singleOrNull() ?: return null
         val actual = integer(card.opt("db_balance"), CENTS) ?: return null
         return Card(actual, integer(card.opt("unsettle_amount"), CENTS))
     }
 
     private fun fee(session: String, target: Target): JSONObject? =
-        request(session, "/charge/feeitem/getThirdData", "POST", target.service.query(target.id)).body()
+        request(session, CampusApi.FEE, "POST", target.service.query(target.id)).body()
 
     private fun request(token: String, path: String, method: String, fields: Map<String, String> = emptyMap()) =
         CommunityNetwork.request(URI(CommunitySpec.CAMPUS + path), method, JSONObject(fields), token)
 
     companion object {
-        internal fun placeOrder(approval: CommunityBudget.Approval, destination: JSONObject, password: String,
-                                validate: () -> Unit, prepare: (Map<String, String>) -> JSONObject,
-                                submit: (String, Map<String, String>) -> JSONObject): Receipt {
+        internal fun automaticEligible(channel: PaymentChannel, approval: CommunityBudget.Approval, rule: JSONObject,
+                                      available: Long, balanceMilli: Long, now: Instant = Instant.now()): Boolean {
+            if (!channel.supportsAutomatic || approval.cents !in 1..CommunityBudget.MAX_CENTS ||
+                available < approval.cents || !approval.service.valid(approval.room) ||
+                approval.service == CommunityBudget.Service.ELECTRIC && !electricWindow(now)) return false
+            val limits = rule.optJSONObject("limits") ?: return false
+            val threshold = limits.opt("cardAfterSettlementAbove")?.toString()?.toLongOrNull() ?: return false
+            val below = limits.opt("belowMilli")?.toString()?.toLongOrNull() ?: return false
+            return threshold >= 0 && below >= 0 && available > threshold && balanceMilli < below
+        }
+
+        internal fun placeOrder(
+            channel: PaymentChannel, session: String, approval: CommunityBudget.Approval, destination: JSONObject,
+            password: String, validate: () -> Unit,
+            submit: (String, (String) -> Confirmation) -> Confirmation
+        ): Receipt {
             val service = approval.service
+            require(session.isNotBlank() && approval.account.isNotBlank() && service.valid(approval.room))
+            require(approval.cents in 1..CommunityBudget.MAX_CENTS && destination.length() > 0 && PIN.matches(password))
             validate()
-            val order = prepare(mapOf(
-                "feeitemid" to service.item, "flag" to "choose", "paystep" to "0", "tranamt" to approval.amount,
-                "third_party" to JSONObject(destination.toString()).put("myCustomInfo", service.comment(approval.room)).toString()
-            )).body()?.optJSONObject("data")?.optString("orderid")?.takeIf(ORDER_ID::matches)
+            val order = channel.createOrder(session, approval, destination)?.takeIf(ORDER_ID::matches)
                 ?: return Receipt("学校未返回有效订单号")
-            val payment = mapOf("orderid" to order, "paystep" to "2", "paytype" to "CARDTSM", "paytypeid" to service.payType)
             validate()
-            val keyboard = prepare(payment + ("feeitemid" to service.item))
-                .body()?.optJSONObject("data")?.optJSONObject("passwordMap")?.takeIf { it.length() == 1 }
+            val keyboard = channel.keyboard(session, order, service)
                 ?: return Receipt("暂时无法取得支付键盘")
-            val uuid = keyboard.keys().next()
-            val keypad = keyboard.optString(uuid)
-            if (!ORDER_ID.matches(uuid) || keypad.length != 10 || keypad.toSet() != DIGITS) {
+            if (!ORDER_ID.matches(keyboard.id) || keyboard.digits.length != 10 || keyboard.digits.toSet() != DIGITS) {
                 return Receipt("支付键盘格式异常，请稍后再试")
             }
-            require(PIN.matches(password))
-            val encoded = password.map(keypad::indexOf).joinToString("")
+            val encoded = password.map(keyboard.digits::indexOf).joinToString("")
             validate()
-            val response = submit(order, payment + mapOf("uuid" to uuid, "isWX" to "0", "password" to encoded))
-            return if (confirmed(response)) Receipt("", paid = true, orderId = order)
+            val consumed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val result = submit(order) { commitSession ->
+                if (commitSession.isBlank() || !consumed.compareAndSet(false, true)) Confirmation.UNKNOWN
+                else try {
+                    validate()
+                    channel.confirm(commitSession, order, approval, keyboard.id, encoded)
+                } catch (_: Exception) {
+                    Confirmation.UNKNOWN
+                }
+            }
+            return if (result == Confirmation.PAID) Receipt("", paid = true, orderId = order)
             else Receipt(PENDING, unknown = true, orderId = order)
         }
 
-        private fun confirmed(response: JSONObject): Boolean {
-            val body = response.body()
-            return body != null && (body.opt("success") == true || body.optString("msg") == "success") &&
-                (!body.has("code") || body.optInt("code") in setOf(0, 200))
-        }
-
         private fun JSONObject.body(): JSONObject? = optJSONObject("body")
-            ?.takeIf { optInt("status") in 200..299 && it.opt("success") != false }
+            ?.takeIf { optInt("status") in 200..299 && CampusApi.successfulResponse(it) }
 
         const val PROVIDER = "dev.campusdemo.recharge"
         const val PROVIDER_SIGNER = "d0517a68cf443eff7efa88482f63740bbed92c3261e3992d5d1daf8a5faec725"
         const val AUTOMATION = "dev.campusdemo.auto-recharge"
         private const val AUTOMATION_SIGNER = "6059805b8795e1dbe7c89a8d73d737b6e6f95f13a6e52dd0cf7296ae5fbc01e7"
-        // The provider now requires a separately authorized payment signing integration.
-        fun inAppPaymentsAvailable(): Boolean = false
+        private fun client(app: Context) = (app.applicationContext as? HuiXinPaymentChannel.Provider)?.huiXinClient
 
+        fun inAppPaymentsAvailable(app: Context): Boolean = client(app) != null
+
+        // Legacy HFP forms do not use the authorized payment channel.
+        fun legacyPaymentsAvailable(): Boolean = false
+
+        fun automaticPaymentsAvailable(app: Context): Boolean = client(app)?.supportsAutomatic == true
+
+        const val AUTOMATIC_UNAVAILABLE = "自动充值暂未开放。"
         const val PAYMENT_UNAVAILABLE = "应用内缴费暂不可用，请前往慧新易校缴费。"
         const val PENDING = "充值结果未确认，请核对账单状态"
         private const val PASSWORD = "payment-password"
-        private const val PAY_PATH = "/blade-pay/pay"
         private val PIN = Regex("[0-9]{6}")
         private val DIGITS = "0123456789".toSet()
         private val ORDER_ID = Regex("[A-Za-z0-9_-]{1,100}")
@@ -238,16 +271,18 @@ internal class CampusRecharge(private val app: Context) {
             if (service == CommunityBudget.Service.WATER) return integer(map.optJSONObject("data")?.opt("accountMoney"), MILLI)
             val details = map.optJSONObject("showData") ?: return null
             val labels = if (service == CommunityBudget.Service.NETWORK) setOf("储值余额") else ELECTRIC_NAMES
+            val amounts = mutableSetOf<Long>()
             for (key in details.keys()) {
-                if (key.substringBefore('（').substringBefore('(').trim() in labels) money(details.opt(key))?.let { return it }
-            }
-            if (service == CommunityBudget.Service.ELECTRIC) {
-                for (key in details.keys()) {
+                val label = key.substringBefore('（').substringBefore('(').trim()
+                if (label in labels) {
+                    if (key.trim().removePrefix(label).trim() !in setOf("", "（元）", "(元)")) return null
+                    amounts += money(details.opt(key)) ?: return null
+                } else if (service == CommunityBudget.Service.ELECTRIC) {
                     val value = details.opt(key) as? String ?: continue
-                    INLINE.find(value)?.groupValues?.get(1)?.let { return money(it) }
+                    for (match in INLINE.findAll(value)) amounts += money(match.groupValues[1]) ?: return null
                 }
             }
-            return null
+            return amounts.singleOrNull()
         }
     }
 }

@@ -208,7 +208,7 @@ internal class CommunityRuntime(
     private fun spend(
         plugin: PluginBundle, spec: CommunitySpec, store: CommunityStore, effect: JSONObject
     ): JSONObject {
-        check(CampusRecharge.inAppPaymentsAvailable()) { CampusRecharge.PAYMENT_UNAVAILABLE }
+        check(CampusRecharge.legacyPaymentsAvailable()) { CampusRecharge.PAYMENT_UNAVAILABLE }
         val profile = requireNotNull(spec.spend)
         val approved = requireNotNull(approval) { "此操作需要用户批准充值" }
         val service = approved.service

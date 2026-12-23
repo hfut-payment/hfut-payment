@@ -510,7 +510,7 @@ class MainActivity : Activity() {
             val card = section(body, "依赖")
             if (issues.isEmpty()) spec?.dependencies?.keys?.forEach { id ->
                 if (CampusRecharge.provides(plugin, id, spec.dependencies.getValue(id))) {
-                    reviewLine(card, "校园费用充值", "由主应用提供。每条自动充值规则都需要你单独确认。")
+                    reviewRechargeAccess(card)
                     return@forEach
                 }
                 val dependency = local.find(id)
@@ -592,7 +592,9 @@ class MainActivity : Activity() {
     }
 
     private fun reviewRechargeAccess(parent: LinearLayout) {
-        reviewLine(parent, "校园费用充值", "查询余额，并按你确认的规则充值。每条自动充值规则都需要单独授权。")
+        val enabled = CampusRecharge.automaticPaymentsAvailable(this)
+        reviewLine(parent, "校园费用充值",
+            if (enabled) "查询余额，并按你单独授权的规则充值。" else "当前仅支持查询余额。自动充值未开放，不会后台扣款。")
     }
 
     private fun reviewLine(parent: LinearLayout, title: String, summary: String, warning: Boolean = false) {
@@ -624,7 +626,13 @@ class MainActivity : Activity() {
             try {
                 openAlipay("https://ur.alipay.com/_4kQhV32216tp7bzlDc3E1k")
             } catch (_: android.content.ActivityNotFoundException) {
-                error("无法打开支付宝", "请先安装支付宝客户端。", null)
+                val launcher = packageManager.getLaunchIntentForPackage("com.eg.android.AlipayGphone")
+                if (launcher != null) {
+                    startActivity(launcher)
+                    Toast.makeText(this, "请在支付宝搜索「校园一卡通」", Toast.LENGTH_LONG).show()
+                } else {
+                    error("无法打开支付宝", "请先安装支付宝客户端。", null)
+                }
             }
         })
         popup.show()
@@ -971,6 +979,12 @@ class MainActivity : Activity() {
                 item.optString("job") == "start" -> {
                     require(spec.timer)
                     val automatic = item.optBoolean("spend")
+                    if (automatic) {
+                        require(CampusRecharge.officialAutomation(plugin) && CampusRecharge.automaticPaymentsAvailable(this)) {
+                            CampusRecharge.AUTOMATIC_UNAVAILABLE
+                        }
+                        require(!CommunityBudget.pending(this, runtime.feeProfileKey())) { CampusRecharge.PENDING }
+                    }
                     val key = item.optString("jobKey")
                     require(key.isEmpty() || CommunitySpec.KEY.matches(key))
                     val store = CommunityStore(this, plugin)
@@ -1020,16 +1034,24 @@ class MainActivity : Activity() {
                 item.optBoolean("reconcile") -> {
                     require(spec.spend != null)
                     val account = runtime.feeProfileKey()
-                    require(account.isNotBlank() && CommunityBudget.pending(this, account))
-                    confirm("已核对学校账单？", "请先核对上笔充值是否入账。解除暂停后，原订单仍计入 24 小时额度。",
+                    require(account.isNotBlank())
+                    val pending = CommunityBudget.awaitingReview(this, account).singleOrNull()
+                        ?: error("请在充值设置中逐笔核对订单")
+                    confirm("已核对学校账单？", "订单 ${pending.order}，¥${pending.amount}。核对后仍计入 24 小时额度。",
                         "已核对", Runnable {
                             if (!navigation.top(page) || account != runtime.feeProfileKey() || !LocalPlugins.get(this).active(plugin)) return@Runnable
-                            CommunityBudget.acknowledge(this, account)
+                            try {
+                                CommunityBudget.review(this, account, pending)
+                            } catch (_: Exception) {
+                                error("未能确认订单", "请重新打开充值设置，核对当前待确认的订单。", null)
+                                return@Runnable
+                            }
                             popup?.dismiss()
                             runPlugin(plugin, action, fee = fee, source = source)
                         })
                 }
                 item.optBoolean("spend") -> {
+                    require(CampusRecharge.legacyPaymentsAvailable()) { CampusRecharge.PAYMENT_UNAVAILABLE }
                     val spending = requireNotNull(spec.spend)
                     val permit = CommunityBudget.approval(runtime.feeProfileKey(), input, item.optJSONObject("target"))
                     require(permit.service.key in spending.services && (fee == null || fee.optString("kind") == permit.service.key))
@@ -1207,7 +1229,7 @@ class MainActivity : Activity() {
             Runnable {}, { source -> account(source) })
         settingRow(accounts, "settings", "费用查询设置", "选择校区、宿舍和洗浴账户", false,
             Runnable {}, { fees.showSettings(it) })
-        settingRow(accounts, "lock", "充值设置", "管理校园卡支付密码与待核对订单", false,
+        settingRow(accounts, "lock", "充值设置", "查看缴费方式与待核对订单", false,
             Runnable {}, { rechargeSettings(it) })
         val plugins = section(panel, "扩展")
         if (BuiltInBand.AVAILABLE) {
@@ -1286,10 +1308,33 @@ class MainActivity : Activity() {
 
     internal fun showRecharge(entry: String, title: String, configure: () -> Unit) {
         val account = runtime.feeProfileKey()
-        if (!CampusRecharge.inAppPaymentsAvailable()) {
-            val page = sheet("前往慧新易校缴费", CampusRecharge.PAYMENT_UNAVAILABLE)
-            page.action("查看学校缴费指南", true, false, Runnable {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://xc.hfut.edu.cn/2027/list.htm")))
+        if (!runtime.isConfigured || account.isBlank()) return
+        if (CommunityBudget.pending(this, account)) {
+            val pending = sheet("有一笔充值待核对", "请先查看校园卡账单，确认上笔充值是否扣款，再决定是否继续。")
+            pending.action("核对订单", true, false, Runnable { pending.dismiss(); rechargeSettings(null) })
+            pending.show()
+            return
+        }
+        if (!CampusRecharge.inAppPaymentsAvailable(this)) {
+            val launcher = packageManager.getLaunchIntentForPackage("com.synjones.mobilegroup.ECampus")
+            val target = CampusRecharge(applicationContext).target(account, entry)
+            val destination = target?.let { it.service.destination(it.id) }
+            val page = sheet("$title · 缴费",
+                listOfNotNull(destination, "请在慧新易校核对项目和金额后缴费。返回后可查看校园卡账单。").joinToString("\n\n"))
+            page.action("查看账单", false, false, Runnable {
+                page.dismiss()
+                if (runtime.isConfigured && account == runtime.feeProfileKey()) CampusBillPage(this, runtime, navigation).open(null)
+            })
+            page.action(if (launcher != null) "打开慧新易校" else "获取慧新易校", true, false, Runnable {
+                page.dismiss()
+                try {
+                    startActivity(launcher ?: Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://xc.hfut.edu.cn/2027/list.htm")))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    error("无法打开慧新易校", "可在合肥工业大学宣城校区网站的「校园卡服务」下载。", null)
+                } catch (_: SecurityException) {
+                    error("系统未允许打开", "请手动打开慧新易校并选择相应缴费项目。", null)
+                }
             })
             page.show()
             return
@@ -1303,11 +1348,8 @@ class MainActivity : Activity() {
             page.show()
             return
         }
-        val pending = CommunityBudget.pending(this, account)
-        if (pending || !recharge.hasPassword(account)) {
-            val page = sheet(if (pending) "有一笔充值待核对" else "先保存支付密码",
-                if (pending) CampusRecharge.PENDING else "在充值设置里保存六位支付密码，再回来充值。")
-            page.setWarning(pending)
+        if (!recharge.hasPassword(account)) {
+            val page = sheet("先保存支付密码", "在充值设置里保存六位支付密码，再回来充值。")
             page.action("打开充值设置", true, false, Runnable { page.dismiss(); rechargeSettings(null) })
             page.show()
             return
@@ -1366,7 +1408,10 @@ class MainActivity : Activity() {
                             } else CampusRecharge.Receipt("暂时无法完成充值。请核对账户、余额和支付密码后再试。")
                         }
                         main.post {
-                            if (isDestroyed) return@post
+                            if (isDestroyed || revision != runtime.configurationRevision() || account != runtime.feeProfileKey()) {
+                                if (!isDestroyed && page.isShowing) page.dismiss()
+                                return@post
+                            }
                             if (receipt.paid) fees.refresh(true)
                             if (!page.isShowing) return@post
                             page.replace(when {
@@ -1376,6 +1421,10 @@ class MainActivity : Activity() {
                             }, if (receipt.paid) "学校已确认这笔充值。余额可能需要一会儿才会更新。" else receipt.status)
                             page.setWarning(!receipt.paid)
                             receipt.orderId?.let { page.paragraph("订单号 $it", CampusUi.MUTED) }
+                            if (receipt.unknown) page.action("核对订单", false, false, Runnable {
+                                page.dismiss()
+                                rechargeSettings(null)
+                            })
                             page.action("完成", true, false, Runnable { page.dismiss() })
                         }
                     }, "campus-recharge").start()
@@ -1396,14 +1445,27 @@ class MainActivity : Activity() {
 
     private fun rechargeSettings(source: View?) {
         val page = CampusFeePages.Screen(this, navigation, "充值设置")
+        val contents = CampusUi.column(this).also { page.body.addView(it) }
         val account = runtime.feeProfileKey()
         val recharge = CampusRecharge(applicationContext)
         fun draw() {
-            page.body.removeAllViews()
-            val security = section(page.body, "支付密码")
-            reviewLine(security, if (recharge.hasPassword(account)) "已保存支付密码" else "尚未保存支付密码",
-                "六位支付密码加密保存在本机，手动充值和自动充值共用。")
-            settingRow(security, "lock", if (recharge.hasPassword(account)) "更换支付密码" else "保存支付密码",
+            contents.removeAllViews()
+            val enabled = CampusRecharge.inAppPaymentsAvailable(this)
+            val saved = recharge.hasPassword(account)
+            val channel = section(contents, "费用缴纳")
+            reviewLine(channel, if (enabled) "应用内缴费" else "前往慧新易校缴费",
+                if (enabled) "请在确认前核对账户和金额。" else "在费用详情点加号，可打开慧新易校。无需在本应用输入支付密码。")
+            if (!CampusRecharge.automaticPaymentsAvailable(this)) {
+                reviewLine(channel, "自动充值未开放", "不会自动提交充值或扣款。")
+            }
+            if (runtime.isConfigured && account == runtime.feeProfileKey()) {
+                settingRow(channel, "receipt", "查看校园卡账单", "按交易时间和金额核对，或搜索缴费项目", false,
+                    Runnable {}, { CampusBillPage(this, runtime, navigation).open(it) })
+            }
+            val security = if (enabled || saved) section(contents, "支付密码") else null
+            if (security != null) reviewLine(security, if (saved) "已保存支付密码" else "尚未保存支付密码",
+                if (enabled) "支付密码加密保存在本机。" else "之前保存的支付密码当前不会用于扣款，可以在下方删除。")
+            if (enabled && security != null) settingRow(security, "lock", if (saved) "更换支付密码" else "保存支付密码",
                 "修改后需要重新启用自动充值规则", false, Runnable {
                     val dialog = sheet("保存支付密码", "输入校园卡的六位支付密码。")
                     dialog.dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -1426,7 +1488,7 @@ class MainActivity : Activity() {
                     })
                     dialog.show()
                 })
-            if (recharge.hasPassword(account)) {
+            if (saved && security != null) {
                 settingRow(security, "close", "删除支付密码", "删除后会停止已启用的自动充值规则", true, Runnable {
                     confirm("删除支付密码？", "下次充值前需要重新保存。", "删除", Runnable {
                         try {
@@ -1438,17 +1500,20 @@ class MainActivity : Activity() {
                     })
                 })
             }
-            if (CommunityBudget.pending(this, account)) {
-                val history = section(page.body, "待核对订单")
-                reviewLine(history, "充值已暂停", CampusRecharge.PENDING, warning = true)
-                settingRow(history, "info", "我已核对账单", "确认学校账单后恢复充值", false, Runnable {
-                    confirm("确认已核对账单？", "请先查看学校账单里的最新记录，避免重复充值。", "恢复充值", Runnable {
+            for (pending in CommunityBudget.awaitingReview(this, account)) {
+                val history = section(contents, "待核对订单")
+                val time = java.time.Instant.ofEpochMilli(pending.time).atOffset(java.time.ZoneOffset.ofHours(8))
+                    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                reviewLine(history, "¥${pending.amount} · $time", "订单号 ${pending.order}\n${CampusRecharge.PENDING}", warning = true)
+                settingRow(history, "info", "我已核对账单", "只标记这笔订单，不会发起新扣款", false, Runnable {
+                    confirm("确认已核对账单？", "订单 ${pending.order}，金额 ¥${pending.amount}。核对后仍计入 24 小时额度。", "已核对", Runnable {
                         if (runtime.isConfigured && account == runtime.feeProfileKey()) {
                             try {
-                                CommunityBudget.acknowledge(this, account)
+                                CommunityBudget.review(this, account, pending)
                                 draw()
                             } catch (_: Exception) {
-                                error("未能恢复充值", "请稍后再试。", null)
+                                draw()
+                                error("未能标记订单", "订单可能正在提交或状态已变化，请重新核对。", null)
                             }
                         }
                     })

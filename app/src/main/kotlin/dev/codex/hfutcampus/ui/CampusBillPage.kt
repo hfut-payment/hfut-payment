@@ -1,7 +1,11 @@
 package dev.codex.hfutcampus
 
+import android.text.InputFilter
+import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.android.material.progressindicator.CircularProgressIndicator
@@ -17,14 +21,23 @@ internal class CampusBillPage(
     private val content = CampusUi.column(activity)
     private val header = CampusUi.row(activity)
     private val count = text("", 13, CampusUi.MUTED)
+    private val search = button("搜索") { searchBills() }
+    private val clear = CampusUi.iconButton(activity, "close", "清除搜索") {
+        if (!loading) { keyword = ""; load(1) }
+    }.apply { visibility = View.GONE }
     private val refresh = CampusUi.iconButton(activity, "refresh", "刷新账单") { load(current) }
+    private var keyword = ""
     private var current = 1
     private var active = false
     private var loading = false
     private val accountRevision = runtime.configurationRevision()
 
-    fun open(source: View) {
+    fun open(source: View?) {
+        count.maxLines = 2
+        count.ellipsize = TextUtils.TruncateAt.END
         header.addView(count, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(clear, LinearLayout.LayoutParams(dp(44), dp(44)))
+        header.addView(search, LinearLayout.LayoutParams(-2, dp(44)))
         header.addView(refresh, LinearLayout.LayoutParams(dp(44), dp(44)))
         add(screen.body, header, 8)
         add(screen.body, content, 4)
@@ -32,10 +45,47 @@ internal class CampusBillPage(
         if (active) load(1)
     }
 
+    private fun searchBills() {
+        if (!active || loading || !accountIsCurrent()) return
+        val sheet = activity.sheet("搜索账单", "关键词会发送到校园卡服务。请勿输入学号、密码或付款码。")
+        val field = CampusUi.edit(activity).apply {
+            hint = "例如 食堂、电费"
+            setTextColor(CampusUi.INK)
+            setHintTextColor(CampusUi.MUTED)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = CampusUi.shape(activity, CampusUi.BG, 14f)
+            isSingleLine = true
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            filters = arrayOf(InputFilter.LengthFilter(CampusBills.MAX_KEYWORD))
+            setText(keyword)
+            setSelection(length())
+        }
+        fun submit() {
+            if (!sheet.isShowing || loading || !active) return
+            val term = field.text?.toString().orEmpty().trim()
+            if (term.any(Char::isISOControl)) {
+                field.error = "请输入单行关键词"
+                return
+            }
+            sheet.dismiss()
+            keyword = term
+            load(1)
+        }
+        field.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_SEARCH) { submit(); true } else false
+        }
+        sheet.field(field)
+        sheet.action("搜索", true, false, Runnable { submit() })
+        sheet.show()
+    }
+
     private fun load(page: Int) {
         if (!active || loading) return
         if (!accountIsCurrent()) {
-            refresh.isEnabled = false
+            listOf(refresh, search, clear).forEach { it.isEnabled = false }
             count.text = ""
             content.removeAllViews()
             message("请重新打开账单", "校园卡登录状态已变化。")
@@ -43,8 +93,9 @@ internal class CampusBillPage(
         }
         current = page
         loading = true
-        refresh.isEnabled = false
-        count.text = ""
+        listOf(refresh, search, clear).forEach { it.isEnabled = false }
+        clear.visibility = if (keyword.isEmpty()) View.GONE else View.VISIBLE
+        count.text = keyword
         content.removeAllViews()
         val box = card(content, 0)
         box.gravity = Gravity.CENTER_HORIZONTAL
@@ -54,13 +105,13 @@ internal class CampusBillPage(
         }, 5, -2)
         add(box, text("正在查询账单…", 14, CampusUi.MUTED), 12, -2)
         screen.scrollTo(0, 0)
-        runtime.requestBills(page) { result ->
+        runtime.requestBills(page, keyword) { result ->
             if (!active || activity.isDestroyed) return@requestBills
             loading = false
-            refresh.isEnabled = true
+            listOf(refresh, search, clear).forEach { it.isEnabled = accountIsCurrent() }
             content.removeAllViews()
             if (!accountIsCurrent()) {
-                refresh.isEnabled = false
+                count.text = ""
                 message("请重新打开账单", "校园卡登录状态已变化。")
             } else result.fold(::render) { failure ->
                 val reason = (failure as? CampusApi.Failure)?.message ?: "请稍后重试。"
@@ -73,9 +124,11 @@ internal class CampusBillPage(
         runtime.isConfigured && accountRevision == runtime.configurationRevision()
 
     private fun render(page: CampusBills.Page) {
-        count.text = "共 ${page.total} 笔"
+        count.text = if (keyword.isEmpty()) "共 ${page.total} 笔" else "「$keyword」\n共 ${page.total} 笔"
         if (page.rows.isEmpty()) {
-            if (page.current == 1) message("暂无交易记录")
+            if (page.current == 1 && keyword.isNotEmpty()) {
+                message("没有匹配的账单", "可换个关键词，或清除搜索查看全部记录。")
+            } else if (page.current == 1) message("暂无交易记录")
             else message("这一页暂无交易", action = "返回第一页") { load(1) }
         }
         page.rows.groupBy { it.date }.forEach { (date, bills) ->

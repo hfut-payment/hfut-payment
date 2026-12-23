@@ -12,6 +12,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <queries>
         <package android:name="com.eg.android.AlipayGphone" />
+        <package android:name="com.synjones.mobilegroup.ECampus" />
         <intent><action android:name="dev.codex.hfutcampus.PAYMENT_PLUGIN_V1" /></intent>
         <package android:name="com.xiaomi.wearable" />
         <package android:name="com.mi.health" />

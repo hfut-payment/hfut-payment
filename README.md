@@ -4,6 +4,14 @@
 
 面向合肥工业大学学生的第三方 Android 校园卡客户端。支持出示校园付款码、查询校园卡余额与宿舍费用，并内置小米手环连接功能（Beta）。系统要求 Android 8.0 及以上。
 
+## 2.0.30-beta.1 测试分支
+
+运行 `./gradlew :app:assembleHuixinTest`，Windows 使用 `.\gradlew.bat :app:assembleHuixinTest`。安装 `app/build/outputs/apk/huixinTest/app-huixinTest.apk` 后打开「payfor工大测试」。该包使用独立包名和调试证书，与正式版并存，不接收正式更新，不上报日活，不对外共享付款码。
+
+启动页会用本地样例检查登录键盘、取码、余额和账单，以及四个宣城项目的模拟订单、异常回执、重复提交和自动充值条件。自检通过仅说明样例符合预期。该包未接入线上缴费签名服务，未开放应用内扣款或自动充值。
+
+选择「进入应用测试」后才进入校园卡登录页。通过「校园卡余额 → 查看账单」或「设置 → 充值设置」可打开账单，搜索关键词会发给校园卡服务。不要输入密码或付款码。当前测试分支不发布正式版，也不更改已安装用户的更新清单。
+
 > [!IMPORTANT]
 > **非官方项目声明：本项目与合肥工业大学及校园服务提供方无关，仅供学习交流与自愿试用。**
 > * **网络传输风险**：部分校园服务接口采用明文 HTTP 协议传输，使用前请充分了解账号凭据及付款码在网络传输过程中的潜在风险。
@@ -18,7 +26,7 @@
 | **校园卡余额** | 实际余额、待圈存及合计 | 实际余额、待圈存及合计 |
 | **宿舍电费** | 照明电费、空调电费 | 常规用电、空调电费 |
 | **校园网与洗浴** | — | 流量额度、网费余额、洗浴余额 |
-| **手动充值** | 校园卡充值跳转支付宝校园一卡通 | 校园卡充值跳转支付宝校园一卡通；电费、校园网及洗浴支持在费用详情页使用校园卡余额充值 |
+| **手动充值** | 校园卡充值跳转支付宝校园一卡通 | 校园卡充值跳转支付宝校园一卡通。电费、校园网及洗浴请在费用详情页打开慧新易校缴费 |
 
 ## 安装与基础配置
 
@@ -60,7 +68,7 @@ node scripts/stage_band_rpk.mjs .sources/band debug
 
 本项目主应用代码采用 AGPL-3.0 协议开源，详见 [LICENSE](https://www.google.com/search?q=LICENSE)。项目所涉及的第三方开源组件、设备 SDK 及外部资源分别遵循各自原有的许可协议与使用条款，不统一适用 AGPL-3.0；完整清单及许可说明请参阅 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-- **功能实现参考**：感谢 [聚在工大（Chiu-xaH/HFUT-Schedule）](https://github.com/Chiu-xaH/HFUT-Schedule)。本项目在开发过程中查阅并参考了其开源实现与文档，涉及宿舍电费接口与房间选择、洗浴余额换算，以及校园卡账单字段与分页处理。
+- 感谢[聚在工大（Chiu-xaH/HFUT-Schedule）](https://github.com/Chiu-xaH/HFUT-Schedule/tree/99e0732f12409cb368bdbb639e022bca3afcd41e)公开的接口定义和文档。本项目参考了宿舍电费查询与房间选择、洗浴余额换算、账单搜索与分页，以及订单和支付键盘的响应结构。
 - **交互设计参考**：部分页面转场效果参考了 [SharedNav](https://github.com/Chiu-xaH/SharedNav) 的设计思路，本项目基于 Android Views 实现，不作为运行时依赖引入。
 - **改编组件与设备 SDK**：手环连接流程中使用了基于 [SimpleFetch-Android-Bridge](https://github.com/midi-HL/SimpleFetch-Android-Bridge) 改编的实现；其余第三方组件明细见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。小米相关设备 SDK 遵循其单独的条款与协议。
 

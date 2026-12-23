@@ -68,6 +68,12 @@ internal object CommunityJobs {
         synchronized(local) {
             val spec = requireNotNull(plugin.community)
             require(spec.timer && local.active(plugin))
+            if (approval != null) {
+                require(CampusRecharge.officialAutomation(plugin) && CampusRecharge.automaticPaymentsAvailable(context)) {
+                    CampusRecharge.AUTOMATIC_UNAVAILABLE
+                }
+                require(!CommunityBudget.pending(context, approval.account)) { CampusRecharge.PENDING }
+            }
             val login = approval?.account ?: account
             require(login == null || validLoginHook(plugin)) { "插件未声明后台登录权限" }
             require(!plugin.backgroundLogin || !login.isNullOrBlank())
@@ -206,6 +212,14 @@ class CommunityJobService : JobService() {
             return false
         }
         val automatic = CampusRecharge.officialAutomation(plugin) && approval != null
+        if (approval != null && (!automatic || !CampusRecharge.automaticPaymentsAvailable(this))) {
+            CommunityJobs.record(this, plugin, key, CampusRecharge.AUTOMATIC_UNAVAILABLE, warning = true)
+            return false
+        }
+        if (approval != null && CommunityBudget.pending(this, approval.account)) {
+            CommunityJobs.record(this, plugin, key, CampusRecharge.PENDING, warning = true)
+            return false
+        }
         if ((approval != null || plugin.backgroundLogin) && login == null) return false
         if (approval != null && approval.account != login) return false
         if (login != null && !CommunityJobs.currentRule(this, plugin, extras)) {
