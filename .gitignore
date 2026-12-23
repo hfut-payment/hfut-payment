@@ -17,3 +17,6 @@
 *.key
 *.pem
 *.log
+__pycache__/
+*.pyc
+huixin-test-grant.json

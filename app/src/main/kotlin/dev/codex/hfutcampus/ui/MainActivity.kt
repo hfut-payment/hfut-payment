@@ -56,7 +56,7 @@ class MainActivity : Activity() {
     private var homeShortcuts: LinearLayout? = null
     private var settingsShortcuts: LinearLayout? = null
     private var codes: PaymentCodeView? = null
-    private var visible = false
+    @Volatile private var visible = false
     private var settingsOpen = false
     private var modalDepth = 0
     private var shownRevision: Long = -1
@@ -1316,6 +1316,17 @@ class MainActivity : Activity() {
             return
         }
         if (!CampusRecharge.inAppPaymentsAvailable(this)) {
+            (application as? HuiXinPaymentChannel.Provider)?.unavailableReason?.let { reason ->
+                val page = sheet("$title · 应用内缴费", reason)
+                page.action("查看账单", false, false) {
+                    page.dismiss()
+                    if (runtime.isConfigured && account == runtime.feeProfileKey())
+                        CampusBillPage(this, runtime, navigation).open(null)
+                }
+                page.action("关闭", true, false) { page.dismiss() }
+                page.show()
+                return
+            }
             val launcher = packageManager.getLaunchIntentForPackage("com.synjones.mobilegroup.ECampus")
             val target = CampusRecharge(applicationContext).target(account, entry)
             val destination = target?.let { it.service.destination(it.id) }
@@ -1348,113 +1359,36 @@ class MainActivity : Activity() {
             page.show()
             return
         }
-        if (!recharge.hasPassword(account)) {
-            val page = sheet("先保存支付密码", "在充值设置里保存六位支付密码，再回来充值。")
-            page.action("打开充值设置", true, false, Runnable { page.dismiss(); rechargeSettings(null) })
-            page.show()
-            return
-        }
-        val page = sheet("$title · 充值", "充值金额从校园卡余额扣除。")
-        var submitting = false
-        fun showAmount(value: String) {
-            val night = target.service == CommunityBudget.Service.ELECTRIC && !CampusRecharge.electricWindow()
-            page.replace("$title · 充值", "充值金额从校园卡余额扣除。")
-            if (night) page.paragraph("现在可以提交电费充值，可能要等到早上 6 点后到账。", CampusUi.MUTED)
-            val amount = input("输入充值金额", false).apply {
-                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-                imeOptions = EditorInfo.IME_ACTION_DONE
-                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-                background = null
-                setPadding(dp(10f), 0, 0, 0)
-                setTextSize(24f)
-                CampusUi.medium(this)
-                setText(value)
-                setSelection(length())
-            }
-            val amountRow = row().apply {
-                gravity = Gravity.CENTER_VERTICAL
-                background = CampusUi.shape(this@MainActivity, CampusUi.BG, 14f)
-                setPadding(dp(16f), dp(4f), dp(16f), dp(4f))
-                val yuan = text("¥", 22, CampusUi.MUTED).also(CampusUi::medium)
-                yuan.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                addView(yuan)
-                addView(amount, LinearLayout.LayoutParams(0, -2, 1f))
-            }
-            page.field(amountRow)
-            fun confirmAmount() {
-                val permit = try {
-                    CommunityBudget.approval(account, JSONObject().put("amount", amount.text.toString().trim()), target.json())
-                } catch (invalid: IllegalArgumentException) {
-                    Toast.makeText(this, invalid.message, Toast.LENGTH_SHORT).show()
-                    return
-                }
-                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
-                    .hideSoftInputFromWindow(amount.windowToken, 0)
-                page.replace("确认充值", "${permit.destination}\n从校园卡余额扣除 ¥${permit.amount}\n\n" +
-                    "请核对项目和金额。到账以学校账单为准，结果未确认时，请先查账再决定是否重新充值。")
-                page.action("修改金额", false, false, Runnable { showAmount(permit.amount) })
-                page.action("确认充值", true, false, Runnable {
-                    if (submitting) return@Runnable
-                    submitting = true
-                    page.replace("正在充值", "正在等待学校返回结果，请稍候。", loading = true)
-                    Thread({
-                        val receipt = try {
-                            recharge.pay(entry, permit, revision) { !isDestroyed }
-                        } catch (limit: CommunityBudget.LimitReached) {
-                            CampusRecharge.Receipt(limit.message.orEmpty())
-                        } catch (_: Exception) {
-                            if (CommunityBudget.pending(applicationContext, account)) {
-                                CampusRecharge.Receipt(CampusRecharge.PENDING, unknown = true)
-                            } else CampusRecharge.Receipt("暂时无法完成充值。请核对账户、余额和支付密码后再试。")
-                        }
-                        main.post {
-                            if (isDestroyed || revision != runtime.configurationRevision() || account != runtime.feeProfileKey()) {
-                                if (!isDestroyed && page.isShowing) page.dismiss()
-                                return@post
-                            }
-                            if (receipt.paid) fees.refresh(true)
-                            if (!page.isShowing) return@post
-                            page.replace(when {
-                                receipt.paid -> "充值成功"
-                                receipt.unknown -> "充值待确认"
-                                else -> "充值未完成"
-                            }, if (receipt.paid) "学校已确认这笔充值。余额可能需要一会儿才会更新。" else receipt.status)
-                            page.setWarning(!receipt.paid)
-                            receipt.orderId?.let { page.paragraph("订单号 $it", CampusUi.MUTED) }
-                            if (receipt.unknown) page.action("核对订单", false, false, Runnable {
-                                page.dismiss()
-                                rechargeSettings(null)
-                            })
-                            page.action("完成", true, false, Runnable { page.dismiss() })
-                        }
-                    }, "campus-recharge").start()
-                })
-            }
-            amount.setOnEditorActionListener { _, action, event ->
-                if (action == EditorInfo.IME_ACTION_DONE ||
-                    event?.let { it.keyCode == KeyEvent.KEYCODE_ENTER && it.action == KeyEvent.ACTION_UP } == true) {
-                    confirmAmount()
-                    true
-                } else false
-            }
-            page.action("继续", true, false, Runnable { confirmAmount() })
-        }
-        showAmount("")
-        page.show()
+        val page = sheet("$title · 充值", "")
+        val current = { visible && !isDestroyed && revision == runtime.configurationRevision() &&
+            account == runtime.feeProfileKey() && runtime.isConfigured && recharge.target(account, entry) == target }
+        CampusCheckout(page, current).start(title, account, target,
+            hasPassword = { recharge.hasPassword(account) },
+            save = { pin -> recharge.setPassword(account, revision, pin) },
+            prepare = { approval -> recharge.prepareManual(entry, approval, revision) },
+            refresh = { fees.refresh(true) },
+            pending = { CommunityBudget.pending(applicationContext, account) },
+            review = { rechargeSettings(null) })
     }
 
     private fun rechargeSettings(source: View?) {
         val page = CampusFeePages.Screen(this, navigation, "充值设置")
         val contents = CampusUi.column(this).also { page.body.addView(it) }
         val account = runtime.feeProfileKey()
+        val revision = runtime.configurationRevision()
         val recharge = CampusRecharge(applicationContext)
         fun draw() {
             contents.removeAllViews()
             val enabled = CampusRecharge.inAppPaymentsAvailable(this)
             val saved = recharge.hasPassword(account)
+            val stored = recharge.hasStoredPassword(account)
             val channel = section(contents, "费用缴纳")
-            reviewLine(channel, if (enabled) "应用内缴费" else "前往慧新易校缴费",
-                if (enabled) "请在确认前核对账户和金额。" else "在费用详情点加号，可打开慧新易校。无需在本应用输入支付密码。")
+            val reason = (application as? HuiXinPaymentChannel.Provider)?.unavailableReason
+            when {
+                enabled -> reviewLine(channel, "应用内缴费", "请在确认前核对缴费服务、账户和金额。")
+                reason != null -> reviewLine(channel, "应用内缴费暂不可用", reason)
+                else -> reviewLine(channel, "前往慧新易校缴费", "在费用详情点加号，可打开慧新易校。无需在本应用输入支付密码。")
+            }
             if (!CampusRecharge.automaticPaymentsAvailable(this)) {
                 reviewLine(channel, "自动充值未开放", "不会自动提交充值或扣款。")
             }
@@ -1462,37 +1396,31 @@ class MainActivity : Activity() {
                 settingRow(channel, "receipt", "查看校园卡账单", "按交易时间和金额核对，或搜索缴费项目", false,
                     Runnable {}, { CampusBillPage(this, runtime, navigation).open(it) })
             }
-            val security = if (enabled || saved) section(contents, "支付密码") else null
-            if (security != null) reviewLine(security, if (saved) "已保存支付密码" else "尚未保存支付密码",
-                if (enabled) "支付密码加密保存在本机。" else "之前保存的支付密码当前不会用于扣款，可以在下方删除。")
+            val security = if (enabled || stored) section(contents, "支付密码") else null
+            if (security != null) reviewLine(security, when {
+                saved -> "已保存支付密码"
+                stored -> "之前保存的支付密码已停用"
+                else -> "尚未保存支付密码"
+            }, if (stored && !saved) "授权已过期或缴费服务有变。可删除之前保存的密码。"
+                else "支付密码加密保存在本机，限当前账户和缴费服务使用。")
             if (enabled && security != null) settingRow(security, "lock", if (saved) "更换支付密码" else "保存支付密码",
                 "修改后需要重新启用自动充值规则", false, Runnable {
-                    val dialog = sheet("保存支付密码", "输入校园卡的六位支付密码。")
-                    dialog.dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    val pin = input("六位支付密码", true).apply {
-                        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-                        filters = arrayOf(android.text.InputFilter.LengthFilter(6))
-                        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                    val dialog = sheet("保存支付密码", "")
+                    val current = { visible && !isDestroyed && runtime.isConfigured &&
+                        revision == runtime.configurationRevision() && account == runtime.feeProfileKey() }
+                    CampusCheckout(dialog, current).password(
+                        save = { pin -> recharge.setPassword(account, revision, pin) }, checkout = false
+                    ) {
+                        dialog.dismiss()
+                        draw()
                     }
-                    dialog.field(pin)
-                    dialog.onDismiss(Runnable { pin.text.clear() })
-                    dialog.action("保存", true, false, Runnable {
-                        try {
-                            recharge.setPassword(account, pin.text.toString())
-                            pin.text.clear()
-                            dialog.dismiss()
-                            draw()
-                        } catch (_: Exception) {
-                            pin.error = "请确认当前账户已登录，并输入六位数字。"
-                        }
-                    })
                     dialog.show()
                 })
-            if (saved && security != null) {
+            if (stored && security != null) {
                 settingRow(security, "close", "删除支付密码", "删除后会停止已启用的自动充值规则", true, Runnable {
                     confirm("删除支付密码？", "下次充值前需要重新保存。", "删除", Runnable {
                         try {
-                            recharge.setPassword(account, null)
+                            recharge.setPassword(account, revision, null)
                             draw()
                         } catch (_: Exception) {
                             error("未能删除", "请确认当前账户后再试。", null)
@@ -1654,7 +1582,7 @@ class MainActivity : Activity() {
     }
 
     private fun confirmClearAccount() {
-        val s = sheet("退出登录？", "退出将删除本机记住的密码并停止该账户的付款码显示。")
+        val s = sheet("退出登录？", "将删除本机保存的登录密码和支付密码，停止该账户的付款码显示。")
         val inline = s.paragraph("", CampusUi.ERROR)
         inline.setVisibility(View.GONE)
         val busy = booleanArrayOf(false)

@@ -6,6 +6,7 @@ import java.math.RoundingMode
 import java.net.URI
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The built-in checkout and the signed automation plugin use the same payment path. */
 internal class CampusRecharge(private val app: Context) {
@@ -40,17 +41,52 @@ internal class CampusRecharge(private val app: Context) {
     private val runtime = CampusRuntime.get(app)
     private val secrets = CommunityStore(app, PROVIDER, PROVIDER_SIGNER)
 
-    fun hasPassword(account: String): Boolean = account.isNotBlank() && secrets.hasSecret(PASSWORD, account)
+    fun hasPassword(account: String): Boolean {
+        val current = client(app) ?: return false
+        return account.isNotBlank() && secrets.hasSecret(PASSWORD, owner(account, current.passwordScope))
+    }
 
-    fun setPassword(account: String, value: String?) {
-        require(runtime.isConfigured && account.isNotBlank() && account == runtime.feeProfileKey()) { "请先登录校园卡" }
-        if (value == null) secrets.deleteSecret(PASSWORD)
-        else {
-            check(inAppPaymentsAvailable(app)) { PAYMENT_UNAVAILABLE }
-            require(PIN.matches(value)) { "请输入六位支付密码" }
-            secrets.saveSecret(PASSWORD, value, account)
+    // Allow clearing credentials after an upgrade, endpoint change or test grant expiry.
+    fun hasStoredPassword(account: String) = secrets.hasAccountSecret(PASSWORD, account)
+
+    fun setPassword(account: String, revision: Long, value: String?) {
+        synchronized(runtime) {
+            require(runtime.isConfigured && account.isNotBlank() && account == runtime.feeProfileKey() &&
+                revision == runtime.configurationRevision()) { "请先登录校园卡" }
+            if (value == null) {
+                if (hasStoredPassword(account)) secrets.deleteSecret(PASSWORD)
+            } else {
+                val current = checkNotNull(client(app)) { PAYMENT_UNAVAILABLE }
+                require(PIN.matches(value)) { "请输入六位支付密码" }
+                secrets.saveSecret(PASSWORD, value, owner(account, current.passwordScope))
+            }
         }
         CommunityJobs.cancel(app, AUTOMATION)
+    }
+
+    /** Captures the terms shown to the user. Reopening the amount page invalidates its previous action. */
+    internal class ManualPayment(private val submit: (() -> Boolean) -> Receipt) {
+        private val consumed = AtomicBoolean(false)
+        fun cancel() { consumed.set(true) }
+        fun confirm(alive: () -> Boolean): Receipt {
+            if (!consumed.compareAndSet(false, true) || !alive()) return Receipt("请重新确认本次充值。")
+            return submit(alive)
+        }
+    }
+
+    fun prepareManual(entry: String, approval: CommunityBudget.Approval, revision: Long): ManualPayment {
+        val account = approval.account
+        val approvedClient = checkNotNull(client(app)) { PAYMENT_UNAVAILABLE }
+        val binding = owner(account, approvedClient.passwordScope)
+        val passwordRevision = requireNotNull(secrets.secretRevision(PASSWORD, binding)) { "请重新保存支付密码" }
+        fun valid() = runtime.isConfigured && account == runtime.feeProfileKey() &&
+            revision == runtime.configurationRevision() && client(app) === approvedClient &&
+            secrets.secretRevision(PASSWORD, binding) == passwordRevision &&
+            target(account, entry) == Target(approval.service, approval.room)
+        check(valid()) { "充值设置已变化，请重新确认" }
+        return ManualPayment { alive ->
+            pay(entry, approval, revision, null) { alive() && valid() }
+        }
     }
 
     fun target(account: String, entry: String): Target? {
@@ -80,8 +116,11 @@ internal class CampusRecharge(private val app: Context) {
             .put("balanceMilli", balanceMilli(target.service, fee) ?: JSONObject.NULL)
     }
 
-    fun pay(entry: String, approval: CommunityBudget.Approval, revision: Long, rule: JSONObject? = null,
-            alive: () -> Boolean): Receipt {
+    fun payAutomatic(entry: String, approval: CommunityBudget.Approval, revision: Long, rule: JSONObject,
+                     alive: () -> Boolean) = pay(entry, approval, revision, rule, alive)
+
+    private fun pay(entry: String, approval: CommunityBudget.Approval, revision: Long, rule: JSONObject?,
+                    alive: () -> Boolean): Receipt {
         val account = approval.account
         fun checkTarget(): Target {
             check(alive() && runtime.isConfigured && revision == runtime.configurationRevision() &&
@@ -104,7 +143,8 @@ internal class CampusRecharge(private val app: Context) {
         val channel = HuiXinPaymentChannel.from(provider) ?: return Receipt(PAYMENT_UNAVAILABLE)
         if (rule != null && !channel.supportsAutomatic) return Receipt(AUTOMATIC_UNAVAILABLE)
         val service = target.service
-        val password = secrets.secret(PASSWORD, account)
+        val binding = owner(account, channel.passwordScope)
+        val password = secrets.secret(PASSWORD, binding)
         require(PIN.matches(password)) { "请重新保存六位支付密码" }
         CommunityBudget.checkAvailable(app, approval)
         val session = session(account, revision, alive)
@@ -126,7 +166,7 @@ internal class CampusRecharge(private val app: Context) {
         }) { order, confirm ->
             val commitSession = session(account, revision, alive)
             checkTarget()
-            check(commitSession == session && secrets.secret(PASSWORD, account) == password) {
+            check(commitSession == session && secrets.secret(PASSWORD, binding) == password) {
                 "登录会话或支付设置已变化，请重新确认"
             }
             CommunityBudget.reserve(app, approval, order)
@@ -164,6 +204,15 @@ internal class CampusRecharge(private val app: Context) {
         CommunityNetwork.request(URI(CommunitySpec.CAMPUS + path), method, JSONObject(fields), token)
 
     companion object {
+        internal fun owner(account: String, scope: String): String {
+            require(account.isNotBlank() && scope.isNotBlank() && '|' !in account && '|' !in scope)
+            return "$account|$scope"
+        }
+
+        fun forgetPassword(context: Context) {
+            CommunityStore(context, PROVIDER, PROVIDER_SIGNER).deleteSecret(PASSWORD)
+        }
+
         internal fun automaticEligible(channel: PaymentChannel, approval: CommunityBudget.Approval, rule: JSONObject,
                                       available: Long, balanceMilli: Long, now: Instant = Instant.now()): Boolean {
             if (!channel.supportsAutomatic || approval.cents !in 1..CommunityBudget.MAX_CENTS ||
@@ -194,7 +243,7 @@ internal class CampusRecharge(private val app: Context) {
             }
             val encoded = password.map(keyboard.digits::indexOf).joinToString("")
             validate()
-            val consumed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val consumed = AtomicBoolean(false)
             val result = submit(order) { commitSession ->
                 if (commitSession.isBlank() || !consumed.compareAndSet(false, true)) Confirmation.UNKNOWN
                 else try {
@@ -218,6 +267,8 @@ internal class CampusRecharge(private val app: Context) {
         private fun client(app: Context) = (app.applicationContext as? HuiXinPaymentChannel.Provider)?.huiXinClient
 
         fun inAppPaymentsAvailable(app: Context): Boolean = client(app) != null
+
+        fun serviceHost(app: Context): String? = client(app)?.serviceHost
 
         // Legacy HFP forms do not use the authorized payment channel.
         fun legacyPaymentsAvailable(): Boolean = false

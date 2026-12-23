@@ -179,7 +179,7 @@ internal class CommunityRuntime(
         require(approved == CommunityBudget.approval(account, rule, rule.getJSONObject("target"))) {
             "充值规则已变化，请重新授权"
         }
-        return checkout.pay(entry, approved, epoch, rule, current).json()
+        return checkout.payAutomatic(entry, approved, epoch, rule, current).json()
     }
 
     private fun fetch(plugin: PluginBundle, spec: CommunitySpec, effect: JSONObject, spending: Boolean): JSONObject {

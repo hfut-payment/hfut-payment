@@ -5,6 +5,7 @@ import dev.codex.hfutcampus.CommunityBudget.Service
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.util.Base64
 
 /** No Context, network, account store or user input. Runs the same checks on Android and the JVM. */
 internal object HuiXinLocalChecks {
@@ -104,10 +105,93 @@ internal object HuiXinLocalChecks {
             val entries = JSONArray("""[{"order":"prior","cents":99900,"time":1,"unknown":false}]""")
             check(runCatching { CommunityBudget.checkAvailable(entries, 2, 1) }.exceptionOrNull() is CommunityBudget.LimitReached)
         }
+        verify("限时授权与测试包隔离") {
+            val grant = sampleGrant()
+            check(!grant.active(999) && grant.active(1000) && grant.active(29799) && !grant.active(29800))
+            check(runCatching { sampleGrant("http://checkout.example.invalid/pay") }.isFailure)
+            check(runCatching { sampleGrant("https://gateway.example.invalid/pay?key=sample") }.isFailure)
+            check(runCatching { sampleGrant(app = "dev.codex.hfutcampus") }.isFailure)
+            val expired = HuiXinGateway(grant, { 29800L }) { _, _, _ -> error("Unexpected network") }
+            check(!expired.active() && !expired.supportsAutomatic)
+            val attempt = CampusRecharge.ManualPayment { error("Cancelled confirmation was reused") }
+            attempt.cancel()
+            check(!attempt.confirm { true }.paid)
+        }
+        verify("缴费服务回执与单次确认") {
+            for ((_, item) in targets) {
+                val test = preview(item, SAMPLE_PIN)
+                check(test.confirm { true }.paid)
+                check(!test.confirm { true }.paid)
+            }
+            for (fault in listOf("wrong-target", "unsettled", "rejected", "replayed", "timeout")) {
+                val receipt = preview(approval, SAMPLE_PIN, fault).confirm { true }
+                check(!receipt.paid && receipt.unknown)
+            }
+        }
+    }
+
+    const val SAMPLE_PIN = "012345"
+
+    /** Structurally valid local sample with no valid server MAC. Never use the network transport. */
+    private fun sampleGrant(endpoint: String = "https://checkout.example.invalid/huixin/v1",
+                            app: String = "dev.codex.hfutcampus.huixintest"): HuiXinGrant {
+        val claims = JSONObject().put("scope", "hfut.huixin.manual-test.v1").put("aud", endpoint)
+            .put("app", app).put("version", 1).put("iat", 1000).put("exp", 29800).put("jti", "a".repeat(32))
+        val body = Base64.getUrlEncoder().withoutPadding().encodeToString(claims.toString().toByteArray())
+        return HuiXinGrant.read(JSONObject().put("grant", body + "." + "A".repeat(43)).toString(), app, 1)
+    }
+
+    fun preview(approval: Approval, pin: String, fault: String = ""): CampusRecharge.ManualPayment {
+        check(approval.account == "fixture" && pin == SAMPLE_PIN)
+        return CampusRecharge.ManualPayment { alive ->
+            val calls = mutableListOf<String>()
+            val gateway = HuiXinGateway(sampleGrant(), { 1234L }) { _, session, body ->
+                check(session == "fixture" && alive())
+                val operation = body.getString("operation")
+                calls += operation
+                val input = body.getJSONObject("data")
+                check(input.getString("item") == approval.service.item)
+                val data = JSONObject().put("orderid", "demo-order").put("item", approval.service.item)
+                val response = JSONObject().put("requestId", body.get("requestId"))
+                    .put("operation", operation).put("success", true).put("data", data)
+                if (operation == "keyboard") {
+                    check(input.getString("orderid") == "demo-order")
+                    data.put("passwordMap", JSONObject().put("demo-key", "5830179624"))
+                } else {
+                    check(input.getString("service") == approval.service.key &&
+                        input.getString("target") == approval.room && input.getInt("cents") == approval.cents &&
+                        input.getString("account") == approval.account)
+                    data.put("service", approval.service.key).put("target", approval.room)
+                        .put("cents", approval.cents).put("account", approval.account)
+                    if (operation == "settle") {
+                        check(input.getString("orderid") == "demo-order" && input.getString("keyboardId") == "demo-key")
+                        check(input.getString("mappedPassword") == "348290")
+                        data.put("paid", true).put("state", "SETTLED")
+                        when (fault) {
+                            "timeout" -> throw java.net.SocketTimeoutException()
+                            "wrong-target" -> data.put("target", "other")
+                            "unsettled" -> data.put("state", "PENDING")
+                            "rejected" -> response.put("success", false)
+                            "replayed" -> response.put("requestId", "other")
+                        }
+                    } else check(operation == "order")
+                }
+                response
+            }
+            val result = CampusRecharge.placeOrder(HuiXinPaymentChannel(gateway), "fixture", approval,
+                JSONObject().put("account", "fixture"), pin, { check(alive()) }
+            ) { order, send ->
+                check(order == "demo-order")
+                send("fixture")
+            }
+            check(calls == listOf("order", "keyboard", "settle"))
+            result
+        }
     }
 
     private class Fixture(private val expected: Approval) : HuiXinPaymentChannel.AuthorizedClient {
         override var supportsAutomatic = false
+        override val passwordScope = "local-test-fixture"
         val destination = JSONObject("""{"account":"fixture"}""")
         var orderResponse = JSONObject("""{"success":true,"data":{"orderid":"demo-order"}}""")
         val keyboardData = JSONObject("""{"passwordMap":{"demo-key":"5830179624"}}""")

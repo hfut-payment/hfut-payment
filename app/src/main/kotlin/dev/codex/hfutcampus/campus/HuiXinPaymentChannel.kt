@@ -8,13 +8,18 @@ import org.json.JSONObject
  * No arbitrary HTTP endpoint or application credential is accepted from Android settings or HFP.
  */
 internal class HuiXinPaymentChannel(private val client: AuthorizedClient) : CampusRecharge.PaymentChannel {
+    class AccessDenied : java.io.IOException()
+
     /** Only the host Application in a provisioned build can implement this binding. */
     interface Provider {
         val huiXinClient: AuthorizedClient?
+        val unavailableReason: String? get() = null
     }
 
     interface AuthorizedClient {
         val supportsAutomatic: Boolean
+        val serviceHost: String? get() = null
+        val passwordScope: String
 
         fun order(session: String, approval: CommunityBudget.Approval, destination: JSONObject): JSONObject
         fun keyboard(session: String, order: String, service: CommunityBudget.Service): JSONObject
@@ -27,6 +32,7 @@ internal class HuiXinPaymentChannel(private val client: AuthorizedClient) : Camp
     class Settlement(val order: String, val approval: CommunityBudget.Approval, val paid: Boolean)
 
     override val supportsAutomatic get() = client.supportsAutomatic
+    val passwordScope get() = client.passwordScope
 
     fun isCurrent(provider: Provider?) = provider?.huiXinClient === client
 

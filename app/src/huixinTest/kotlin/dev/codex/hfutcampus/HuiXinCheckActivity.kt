@@ -11,6 +11,10 @@ import android.widget.ScrollView
 
 /** Test variant only. No external input is used to select the client or run the fixtures. */
 class HuiXinCheckActivity : Activity() {
+    private var opened: CampusSheet? = null
+    @Volatile private var foreground = false
+    private lateinit var notice: android.widget.TextView
+
     private fun dp(size: Int) = CampusUi.dp(this, size.toFloat())
     private fun label(value: String, size: Int, color: Int = CampusUi.INK) =
         CampusUi.text(this, value, size, color).apply { setLineSpacing(dp(3).toFloat(), 1f) }
@@ -53,13 +57,17 @@ class HuiXinCheckActivity : Activity() {
         card.append(results, 10)
         content.append(card, 18)
 
-        val notice = label("当前未验证线上签名和扣款。进入应用后，登录与查询会访问校园服务，部分接口使用明文 HTTP。缴费仍需在慧新易校确认。", 13, CampusUi.MUTED)
+        notice = label("", 13, CampusUi.MUTED)
         content.append(notice, 16)
         content.append(CampusUi.button(this, "进入应用测试", true, false) {
             startActivity(Intent(this, MainActivity::class.java))
         }, 16)
+        val actions = CampusUi.row(this)
+        actions.addView(CampusUi.button(this, "离线试用缴费", false, false) { sampleMenu() },
+            LinearLayout.LayoutParams(0, -2, 1f))
         val retry = CampusUi.button(this, "重新自检", false, false) {}
-        content.append(retry, 10)
+        actions.addView(retry, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        content.append(actions, 10)
 
         fun runChecks() {
             retry.isEnabled = false
@@ -86,5 +94,63 @@ class HuiXinCheckActivity : Activity() {
         }
         retry.setOnClickListener { runChecks() }
         runChecks()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        val message = (application as HuiXinTestApplication).status() +
+            " 进入应用后，部分登录与查询接口使用明文 HTTP。"
+        notice.text = message
+    }
+
+    override fun onPause() {
+        foreground = false
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        opened?.dismiss()
+        opened = null
+        super.onDestroy()
+    }
+
+    private fun sampleSheet(title: String, detail: String): CampusSheet {
+        opened?.dismiss()
+        return CampusSheet(this, title, detail, {}, {}).also { opened = it }
+    }
+
+    private fun sampleMenu() {
+        val store = CommunityStore(applicationContext, "local-training", "huixin-test-only")
+        val account = "fixture"
+        val field = "example-pin"
+        val saved = store.hasSecret(field, account)
+        val page = sampleSheet("离线缴费演练", "仅使用独立样例账户，不连接校园服务。"
+            + if (saved) "已记住样例密码，可直接核对金额。" else "首次演练将预填样例密码。")
+        fun item(label: String, service: CommunityBudget.Service, id: String) {
+            val target = CampusRecharge.Target(service, id)
+            page.row("receipt", label, service.destination(id), false, false) {
+                val sheet = sampleSheet("", "")
+                CampusCheckout(sheet, { foreground }, HuiXinLocalChecks.SAMPLE_PIN).start(
+                    label, account, target, hasPassword = { store.hasSecret(field, account) },
+                    save = { value ->
+                        check(value == HuiXinLocalChecks.SAMPLE_PIN)
+                        store.saveSecret(field, value, account)
+                    },
+                    prepare = { permit -> HuiXinLocalChecks.preview(permit, store.secret(field, account)) },
+                    refresh = {}, pending = { false }, review = {})
+            }
+        }
+        item("常规电费", CommunityBudget.Service.ELECTRIC, "300123111")
+        item("空调电费", CommunityBudget.Service.ELECTRIC, "300123112")
+        item("校园网", CommunityBudget.Service.NETWORK, "current")
+        item("洗浴", CommunityBudget.Service.WATER, "13000000000")
+        if (saved) page.action("清除样例密码", false, false) {
+            runCatching { store.deleteSecret(field) }.onSuccess { sampleMenu() }.onFailure {
+                android.widget.Toast.makeText(this, "未能清除样例密码", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        page.action("关闭", true, false) { page.dismiss() }
+        page.show()
     }
 }

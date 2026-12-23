@@ -81,6 +81,7 @@ android {
             applicationIdSuffix '.huixintest'
             matchingFallbacks = ['debug']
             signingConfig signingConfigs.debug
+            debuggable false
             buildConfigField 'String', 'DAILY_USAGE_URL', '""'
             buildConfigField 'String', 'DAILY_USAGE_KEY', '""'
             buildConfigField 'String', 'APP_UPDATE_FEED', '""'
@@ -90,6 +91,16 @@ android {
     }
 
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/paymentAssets'))
+    // Only a temporary, scoped test grant reaches Gradle. Keep release/debug completely separate.
+    def grantAssets = providers.environmentVariable('HFUT_HUIXIN_GRANT_DIR').orNull
+    if (grantAssets) {
+        def inputDir = file(grantAssets)
+        if (!inputDir.isDirectory() || inputDir.list().toList() != ['huixin-test-grant.json'] ||
+            !new File(inputDir, 'huixin-test-grant.json').isFile()) {
+            throw new GradleException('Invalid temporary HuiXin test asset directory.')
+        }
+        sourceSets.huixinTest.assets.srcDir(inputDir)
+    }
     sourceSets.main.kotlin.srcDir(withBand ? 'src/withBand/kotlin' : 'src/withoutBand/kotlin')
     if (withBand) sourceSets.main.assets.srcDir('src/withBand/assets')
 }

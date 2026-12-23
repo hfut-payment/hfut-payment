@@ -611,7 +611,7 @@ class CampusRuntime {
             api.clear()
             var problem = ""
             try {
-                if (credentials != null) credentials.clear()
+                credentials?.signOut()
             } catch (e: Exception) {
                 problem = "账户已停用，但删除未完成，请重试"
             }

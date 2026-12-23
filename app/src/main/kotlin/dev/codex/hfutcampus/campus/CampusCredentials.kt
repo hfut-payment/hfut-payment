@@ -14,7 +14,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Android Keystore AES-GCM; never falls back to plaintext.  */
-internal class CampusCredentials(context: Context) {
+internal class CampusCredentials(private val context: Context) {
     private val prefs: SharedPreferences
 
     init {
@@ -77,6 +77,15 @@ internal class CampusCredentials(context: Context) {
 
     fun clear() {
         check(prefs.edit().clear().commit()) { "storage" }
+    }
+
+    fun signOut() {
+        // Switching off automatic sign-in alone must not erase the separate payment setting.
+        try {
+            clear()
+        } finally {
+            CampusRecharge.forgetPassword(context)
+        }
     }
 
     fun hasSaved() = prefs.contains("cipher")

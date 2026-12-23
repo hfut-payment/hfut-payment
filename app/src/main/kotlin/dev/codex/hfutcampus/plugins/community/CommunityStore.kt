@@ -37,6 +37,16 @@ internal class CommunityStore(context: Context, id: String, signer: String) {
     fun hasSecret(name: String, owner: String): Boolean =
         prefs.contains("$scope:secret:$name") && prefs.getString("$scope:owner:$name", null) == owner
 
+    fun hasAccountSecret(name: String, account: String): Boolean =
+        account.isNotBlank() && prefs.contains("$scope:secret:$name") &&
+            prefs.getString("$scope:owner:$name", null)?.substringBefore('|') == account
+
+    // Compare encrypted revisions without reading the PIN into a pending confirmation.
+    fun secretRevision(name: String, owner: String): String? {
+        if (!hasSecret(name, owner)) return null
+        return prefs.getString("$scope:secret:$name", null)?.substringBefore(':', "")?.takeIf { it.isNotBlank() }
+    }
+
     fun saveSecret(name: String, value: String, owner: String) {
         require(value.length in 1..128)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
