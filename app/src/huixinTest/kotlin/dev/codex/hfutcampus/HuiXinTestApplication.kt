@@ -13,6 +13,8 @@ internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provi
     private var operator: HuiXinDirectSdk? = null
     private var authorizationId: String? = null
     private var direct: HuiXinDirect? = null
+    private var approval: HuiXinDirectApproval? = null
+    @Volatile private var attempted = false
     private var invalid = false
 
     override fun onCreate() {
@@ -24,6 +26,14 @@ internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provi
                 check("huixin-test-grant.json" !in files)
                 val config = "huixin-direct-authorization.json"
                 check((config in files) == BuildConfig.HUIXIN_AUTH_ID_CONFIGURED)
+                check((HuiXinDirectApproval.ASSET in files) == BuildConfig.HUIXIN_APPROVAL)
+                if (BuildConfig.HUIXIN_APPROVAL) {
+                    check(config !in files)
+                    val text = assets.open(HuiXinDirectApproval.ASSET).bufferedReader(Charsets.US_ASCII)
+                        .use { it.readText() }
+                    approval = HuiXinDirectApproval.read(text, packageName)
+                    return
+                }
                 val type = HuiXinDirectSdk::class.java
                 val sdk = ServiceLoader.load(type, type.classLoader).single()
                 sdk.initialize(this)
@@ -61,10 +71,25 @@ internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provi
         return direct?.takeIf { it.active() }
     }
 
+    fun verifyApproval() {
+        val client = approval ?: return
+        attempted = true
+        runCatching { client.connect() }
+    }
+
     override val huiXinClient: HuiXinPaymentChannel.AuthorizedClient?
-        get() = if (BuildConfig.HUIXIN_DIRECT) currentDirect() else gateway?.takeIf { it.active() }
+        get() = when {
+            BuildConfig.HUIXIN_APPROVAL -> approval?.takeIf { it.active() }
+            BuildConfig.HUIXIN_DIRECT -> currentDirect()
+            else -> gateway?.takeIf { it.active() }
+        }
 
     override val unavailableReason: String? get() = when {
+        BuildConfig.HUIXIN_APPROVAL && (invalid || approval == null) -> "直付配置无效，未提交订单。"
+        BuildConfig.HUIXIN_APPROVAL && huiXinClient == null -> if (attempted)
+            "直付授权未通过或已过期，请在测试启动页重新核验。已有订单请先核对账单。"
+            else "请先核验直付授权。核验不需要校园卡密码，也不会扣款。"
+        BuildConfig.HUIXIN_APPROVAL -> null
         BuildConfig.HUIXIN_DIRECT && invalid -> "直付组件初始化失败，请核对授权组件和测试包版本。未提交任何订单。"
         BuildConfig.HUIXIN_DIRECT && authorizationId != null && huiXinClient == null ->
             "直付组件尚未确认当前授权。请核对授权编号、测试包名和签名证书。"
@@ -77,6 +102,10 @@ internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provi
     }
 
     fun status(): String {
+        approval?.let {
+            val state = unavailableReason ?: "授权核验通过。请逐笔核对收款对象和金额，确认后可能真实扣款。"
+            return "校方服务 ${it.serviceHost}\n授权服务 ${it.signerHost}\n$state"
+        }
         unavailableReason?.let { return it }
         direct?.let { return "应用内直付 · ${it.serviceHost}。支付组件已就绪。确认缴费可能真实扣款，请核对账户和金额。" }
         val client = gateway ?: return "未配置缴费服务。"

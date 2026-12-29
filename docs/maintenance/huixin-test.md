@@ -1,8 +1,10 @@
 # 应用内直付测试
 
-`2.0.30-beta.4` 在 `test/huixin-2.0.30` 分支提供独立的 Android 直付路径。直付包不使用 beta.2 的网关授权、不打开外部应用、不带离线演练入口。自动充值关闭。**这里提供的是客户端和适配接口。仓库没有慧新易校为 payfor 工大开通的支付组件，真实扣款与到账仍待服务方联调。**
+`2.0.30-beta.5` 新增[无 SDK 直付模式](huixin-approval.md)。由运营方服务保管签名密钥，手机直接向校方提交逐笔授权的交易。校方需要支持本项目的测试协议。两种直付模式均未验证真实扣款，不会跳转外部应用或启用自动充值。
 
-## 已拿到授权时怎么打包
+以下章节介绍兼容的 beta.4 组件模式。切换到组件或旧网关前请先清空 `HUIXIN_APPROVAL_PROFILE`，避免多个模式混用。
+
+## 使用已有组件打包
 
 1. 先确认服务方交付了**适配本项目接口的支付组件**，并为测试包 `dev.codex.hfutcampus.huixintest` 及其签名证书开通了直付和订单查询。若只拿到授权函、密钥或普通厂商 SDK，仍需完成组件适配。下文的 `payfor-huixin-api.jar` 只包含接口，不能作为支付组件上传。
 2. 在 [GitHub 环境设置](https://github.com/hfut-payment/hfut-payment/settings/environments) 的 `huixin-test` 下配置组件地址、校验值。若组件要求选择授权，填入 `HUIXIN_DIRECT_AUTH_ID`。它会随 APK 公开，只能填服务方允许公开的授权编号。不要填支付密钥、私钥、访问令牌、密码或任何保密材料。
@@ -10,13 +12,13 @@
 
 `HUIXIN_DIRECT_AUTH_ID` 是本项目定义的可选配置。服务方没有公开编号或组件可自行开通时请留空。配置此项后，组件必须实现 `HuiXinDirectSdk.WithAuthorizationId`，并在独立核验后返回完全相同的编号。编号有误、未开通或授权失效时不会改用其他授权或网关。
 
-## 目前能验证什么
+## 组件模式的客户端流程
 
 对照聚在工大的[接口文档](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/docs/HfutApi.md)、[当前项目枚举](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/network-api/src/main/java/com/hfut/schedule/network/api/model/response/json/huixin/HuiXinFeeType.kt)、[支付调用](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/app/src/main/java/com/hfut/schedule/logic/network/repo/HuiXinRepository.kt#L132-L219)和[网络配置](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/network-api/src/main/java/com/hfut/schedule/network/api/impl/HuiXinServiceCreator.kt)核对了三步支付操作。旧文档部分编号已过时。宣城电费、校园网和洗浴的当前项目编号依次为 414、417 和 445。付款前必须以服务端核准的收款项目和账户为准。
 
 [客户端](../../app/src/huixinTest/kotlin/dev/codex/hfutcampus/HuiXinDirect.kt)负责金额、订单、键盘、用户确认和查单流程。支付请求由服务方授权的 Android 组件直接签名并发送。客户端不复制其他应用的身份或长期密钥，不通过普通插件加载支付代码。
 
-## 服务方对接
+## 组件实现接口
 
 以下是本项目为适配支付服务定义的接口。普通厂商 SDK 需要接到这个接口后才能随包构建。原始支付密钥或任意一个 AAR 文件都不能直接启用。接入前需要确认服务方对测试包名、签名证书、测试账户和四个缴费项目的准入，以及 HTTPS 支付和查单方式。
 
@@ -33,7 +35,7 @@
 
 账户比对值采用 `CampusRuntime.feeKey` 的同一规则，基于通过认证的学号去除首尾空白后的 UTF-8 数据调用 `UUID.nameUUIDFromBytes`。这个值仅用于比对。电费目标为实际电表编号，校园网目标 `current` 指当前会话对应的账户，洗浴目标为本人选定的手机号。禁止仅凭客户端输入确定付款人。服务方还须按用户和订单做幂等控制，确保重复消息不能再次扣款。
 
-## 构建直付包
+## 构建组件模式直付包
 
 **本机**使用 `HUIXIN_DIRECT_SDK` 指向经审核的组件文件，`HUIXIN_DIRECT_SDK_SHA256` 填入来自可信发布渠道的独立 SHA-256 摘要。在未设置旧网关变量的终端运行以下命令。
 
@@ -72,7 +74,7 @@ python scripts/build_huixin_test.py --require-direct
 | Environment secrets | `HUIXIN_TEST_APK_P12_B64` | 仅含一个测试签名身份和一张自签名证书的 PKCS#12 文件的 Base64 |
 | Environment secrets | `HUIXIN_TEST_APK_PASSWORD` | 该测试密钥库和密钥共用的密码 |
 
-这一步只对直付测试包生效。签名脚本在构建完成后运行。缺项、指纹不符、与正式版同证书、包名或版本不符、文件校验失败都会停止上传。重签后再次验签并刷新 APK 摘要。若本机构建需使用同一测试证书，可在受控环境准备同名变量，设置 `JAVA_HOME` 和 `ANDROID_HOME`，安装 Android Build Tools 35.0.0，在直付构建成功后运行 `python scripts/sign_huixin_test.py`。
+这一步对无 SDK 和组件两种直付测试包生效。签名脚本在构建完成后运行。缺项、指纹不符、与正式版同证书、包名或版本不符、文件校验失败都会停止上传。重签后再次验签并刷新 APK 摘要。若本机构建需使用同一测试证书，可在受控环境准备同名变量，设置 `JAVA_HOME` 和 `ANDROID_HOME`，安装 Android Build Tools 35.0.0，在直付构建成功后运行 `python scripts/sign_huixin_test.py`。
 
 ## 联调与验收
 

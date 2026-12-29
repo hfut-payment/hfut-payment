@@ -122,10 +122,19 @@ internal class HuiXinGateway(
     ) : Transport {
         private val maxBytes = 24 * 1024
 
-        override fun send(grant: HuiXinGrant, session: String, body: JSONObject): JSONObject {
+        override fun send(grant: HuiXinGrant, session: String, body: JSONObject): JSONObject =
+            post(grant.url, body, session, grant.token)
+
+        fun campus(url: URI, body: JSONObject, session: String?) = post(url, body, session, null)
+
+        // A separate, narrow call: no session, build grant, password, recipient or raw form.
+        fun approve(url: URI, ticket: String) = post(url, JSONObject().put("ticket", ticket), null, null)
+
+        private fun post(url: URI, body: JSONObject, session: String?, grantToken: String?): JSONObject {
+            require(url.scheme == "https")
             val content = body.toString().toByteArray(Charsets.UTF_8)
             require(content.size <= maxBytes)
-            val connection = connect(grant.url)
+            val connection = connect(url)
             try {
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
@@ -135,8 +144,8 @@ internal class HuiXinGateway(
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 connection.setRequestProperty("Accept", "application/json")
                 connection.setRequestProperty("Cache-Control", "no-store")
-                connection.setRequestProperty("Authorization", "Bearer " + grant.token)
-                connection.setRequestProperty("X-Campus-Session", session)
+                if (grantToken != null) connection.setRequestProperty("Authorization", "Bearer " + grantToken)
+                if (session != null) connection.setRequestProperty("X-Campus-Session", session)
                 connection.setRequestProperty("Connection", "close")
                 connection.doOutput = true
                 connection.setFixedLengthStreamingMode(content.size)

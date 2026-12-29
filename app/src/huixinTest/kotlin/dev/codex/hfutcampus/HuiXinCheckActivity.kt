@@ -49,6 +49,25 @@ class HuiXinCheckActivity : Activity() {
             panel.append(notice, 12)
             panel.append(label("宣城校区 · 常规电费、空调电费、校园网、洗浴", 13, CampusUi.MUTED), 12)
             content.append(panel, 18)
+            if (BuildConfig.HUIXIN_APPROVAL) {
+                val app = application as HuiXinTestApplication
+                lateinit var verify: View
+                verify = CampusUi.button(this, "核验直付授权", true, false) {
+                    if (!verify.isEnabled) return@button
+                    verify.isEnabled = false
+                    notice.text = "正在核验校方和授权服务，不会提交订单…"
+                    Thread({
+                        app.verifyApproval()
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                verify.isEnabled = true
+                                updateNotice()
+                            }
+                        }
+                    }, "check-payment-authorization").start()
+                }
+                content.append(verify, 16)
+            }
             content.append(CampusUi.button(this, "进入校园卡", true, false) {
                 startActivity(Intent(this, MainActivity::class.java))
             }, 16)
@@ -115,6 +134,10 @@ class HuiXinCheckActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
+        updateNotice()
+    }
+
+    private fun updateNotice() {
         val message = (application as HuiXinTestApplication).status() +
             " 进入应用后，部分登录与查询接口使用明文 HTTP。"
         notice.text = message
