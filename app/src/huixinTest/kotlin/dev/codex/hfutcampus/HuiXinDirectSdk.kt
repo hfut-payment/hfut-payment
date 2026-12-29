@@ -24,8 +24,20 @@ interface HuiXinDirectSdk {
     /** Fetch authenticated order evidence from the provider. No deduction or other write here. */
     fun inspect(session: String, order: String): Evidence?
 
-    /** A public, stable operator identifier and the approved HTTPS origin, with no path. */
-    class Enrollment(val issuer: String, val origin: String, val packageName: String)
+    /**
+     * Optional for self-provisioning providers. Called once after initialize, before enrollment.
+     * The public ID only selects a registration. Check its package, signing certificate and
+     * current entitlement independently. Never infer approval from the supplied ID.
+     */
+    interface WithAuthorizationId : HuiXinDirectSdk {
+        fun selectAuthorization(publicId: String)
+    }
+
+    /** Only verified public metadata. The three-argument constructor stays available to older SDKs. */
+    class Enrollment @JvmOverloads constructor(
+        val issuer: String, val origin: String, val packageName: String,
+        val authorizationId: String? = null
+    )
 
     /** Account is the client's account reference derived independently from the authenticated user. */
     class Beneficiary(val account: String, val item: String, val target: String, val data: JSONObject)

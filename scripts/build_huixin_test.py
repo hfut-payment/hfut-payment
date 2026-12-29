@@ -21,6 +21,9 @@ URL = "HUIXIN_PAYMENT_URL"
 GRANT = "HFUT_HUIXIN_GRANT_DIR"
 SDK_FILE = "HUIXIN_DIRECT_SDK"
 SDK_HASH = "HUIXIN_DIRECT_SDK_SHA256"
+AUTH_ID = "HUIXIN_DIRECT_AUTH_ID"
+AUTH_DIR = "HFUT_HUIXIN_AUTH_DIR"
+AUTH_ASSET = "huixin-direct-authorization.json"
 SDK_API = "dev.codex.hfutcampus.HuiXinDirectSdk"
 DESCRIPTOR = "META-INF/services/" + SDK_API
 MAX_SDK = 64 * 1024 * 1024
@@ -77,6 +80,48 @@ def configure_direct(env, directory, required=False):
     return provider
 
 
+def configure_authorization(env, directory, provider):
+    """Stage only a public identifier. The provider must independently verify the enrollment."""
+    env.pop(AUTH_DIR, None)
+    public_id = env.pop(AUTH_ID, "")
+    if not public_id:
+        return None
+    if not provider or env.get(SECRET) or env.get(URL):
+        raise ValueError("HUIXIN_DIRECT_AUTH_ID requires the direct payment SDK without a gateway.")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}", public_id):
+        raise ValueError("Invalid HUIXIN_DIRECT_AUTH_ID. Use only the provider's public registration ID.")
+    folder = directory / "public-auth"
+    folder.mkdir()
+    asset = json.dumps({"authorizationId": public_id}, separators=(",", ":")).encode("ascii")
+    (folder / AUTH_ASSET).write_bytes(asset)
+    env[AUTH_DIR] = str(folder.resolve())
+    return asset
+
+
+def check_provider_type(env, directory, provider, with_id):
+    """Type-check ServiceLoader's constructor without instantiating or executing the provider."""
+    library = Path(env["HFUT_HUIXIN_DIRECT_FILE"])
+    if library.suffix == ".aar":
+        with zipfile.ZipFile(library) as aar:
+            classes = _entry(aar, "classes.jar", MAX_SDK)
+        library = directory / "classes.jar"
+        library.write_bytes(classes)
+    classpath = [ROOT / "app/build/huixin-api/payfor-huixin-api.jar", library]
+    android = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
+    if android:
+        classpath.append(Path(android) / "platforms/android-36/android.jar")
+    api = SDK_API + (".WithAuthorizationId" if with_id else "")
+    probe = directory / "ProviderCheck.java"
+    probe.write_text("final class ProviderCheck { static " + api +
+                     " create() throws Throwable { return new " + provider + "(); } }", encoding="ascii")
+    javac = str(Path(env["JAVA_HOME"]) / "bin/javac") if env.get("JAVA_HOME") else "javac"
+    result = subprocess.run([javac, "-proc:none", "-classpath", os.pathsep.join(map(str, classpath)),
+                             "-sourcepath", str(directory), "-d", str(directory), str(probe)],
+                            env=env, capture_output=True, timeout=60)
+    if result.returncode:
+        raise ValueError("Expected a public no-argument provider implementing " + api + ".")
+
+
 def version_code():
     version = (ROOT / "version.properties").read_text(encoding="utf-8")
     code = re.findall(r"^versionCode=([1-9][0-9]*)$", version, re.M)
@@ -104,13 +149,19 @@ def configure(env, directory, version, require=False):
     return key, url, asset
 
 
-def check_archive(path, key, url, asset, version, provider=None):
+def check_archive(path, key, url, asset, version, provider=None, authorization=None):
     with zipfile.ZipFile(path) as apk:
         if provider is not None:
             if asset is not None or _provider(apk) != provider:
                 raise ValueError("Unexpected direct payment SDK registration in APK.")
         elif DESCRIPTOR in apk.namelist():
             raise ValueError("Stale direct payment SDK registration in APK.")
+        auth_entry = "assets/" + AUTH_ASSET
+        if authorization is not None:
+            if not provider or _entry(apk, auth_entry, 160) != authorization:
+                raise ValueError("Unexpected direct payment registration ID in APK.")
+        elif auth_entry in apk.namelist():
+            raise ValueError("Stale direct payment registration ID in APK.")
         entry = "assets/" + ASSET
         if apk.namelist().count(entry) != int(asset is not None):
             raise ValueError("Missing, stale or duplicate test grant in APK.")
@@ -131,25 +182,35 @@ def build(*, offline=False, require=False, direct=False):
     version = version_code()
     with tempfile.TemporaryDirectory(prefix="hfut-huixin-grant-") as tmp:
         env = os.environ.copy()
+        # Optional Android test APK signing is isolated to the post-build signing step.
+        for name in ("HUIXIN_TEST_APK_P12_B64", "HUIXIN_TEST_APK_PASSWORD", "HUIXIN_TEST_APK_CERT_SHA256"):
+            env.pop(name, None)
         provider = configure_direct(env, Path(tmp), direct)
+        authorization = configure_authorization(env, Path(tmp), provider)
         if require and provider:
             raise ValueError("Choose only one payment channel.")
         key, url, asset = configure(env, Path(tmp), version, require)
         mode = "direct SDK, enrollment checked on device" if provider else (
             "8-hour manual gateway access" if asset else "no payment gateway")
         print("HuiXin test mode: " + mode, flush=True)
+        if provider:
+            print("Public registration ID: " + ("configured" if authorization else "SDK managed"), flush=True)
         # Do not reuse a daemon/build cache containing an expired test grant.
         wrapper = "gradlew.bat" if os.name == "nt" else "gradlew"
         cmd = [str(ROOT / wrapper), "--no-daemon", "--no-build-cache", "--no-configuration-cache", "--console=plain"]
         if offline:
             cmd.append("--offline")
+        if provider:
+            cmd.append(":app:huixinDirectApi")
         subprocess.run(cmd + [":app:assembleHuixinTest"], cwd=ROOT, env=env, check=True)
+        if provider:
+            check_provider_type(env, Path(tmp), provider, authorization is not None)
         metadata = json.loads(APK.with_name("output-metadata.json").read_text(encoding="utf-8"))
         elements = metadata.get("elements", [])
         if (metadata.get("applicationId") != APP or len(elements) != 1 or
                 elements[0].get("versionCode") != version or elements[0].get("outputFile") != APK.name):
             raise ValueError("Unexpected test APK identity.")
-        check_archive(APK, key, url, asset, version, provider)
+        check_archive(APK, key, url, asset, version, provider, authorization)
         digest = hashlib.sha256(APK.read_bytes()).hexdigest()
         APK.with_suffix(".apk.sha256").write_text(digest + "  " + APK.name + "\n", encoding="ascii")
         print("Verified test APK SHA-256 " + digest)
@@ -164,7 +225,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         build(offline=args.offline, require=args.require_gateway, direct=args.require_direct)
-    except (ValueError, OSError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         # Never include environmental values, command output or provider responses in diagnostics.
         reason = str(error) if type(error) is ValueError else type(error).__name__
         sys.exit("HuiXin test package rejected: " + reason)

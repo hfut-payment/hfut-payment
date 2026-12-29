@@ -15,12 +15,14 @@ internal class HuiXinDirect private constructor(
     override val serviceHost: String
 ) : HuiXinPaymentChannel.AuthorizedClient {
     override val supportsAutomatic = false
-    override val passwordScope = "direct/${identity.issuer}/${identity.origin}"
+    override val passwordScope = "direct/${identity.issuer}/${identity.origin}" +
+        (identity.authorizationId?.let { "/$it" } ?: "")
 
     fun active(): Boolean = runCatching {
         val now = sdk.enrollment()
         now != null && now.packageName == identity.packageName &&
-            now.issuer == identity.issuer && now.origin == identity.origin
+            now.issuer == identity.issuer && now.origin == identity.origin &&
+            now.authorizationId == identity.authorizationId
     }.getOrDefault(false)
 
     private fun authorized(session: String) {
@@ -113,8 +115,23 @@ internal class HuiXinDirect private constructor(
     private fun rejected() = JSONObject().put("success", false)
 
     companion object {
-        fun open(sdk: HuiXinDirectSdk, appId: String): HuiXinDirect? {
+        private val publicId = Regex("[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}")
+
+        fun selectAuthorization(sdk: HuiXinDirectSdk, config: String): String {
+            require(config.length <= 160)
+            val data = JSONObject(config)
+            val id = data.opt("authorizationId") as? String
+            require(data.length() == 1 && id != null && publicId.matches(id))
+            require(sdk is HuiXinDirectSdk.WithAuthorizationId)
+            sdk.selectAuthorization(id)
+            return id
+        }
+
+        fun open(sdk: HuiXinDirectSdk, appId: String, expectedId: String? = null): HuiXinDirect? {
             val identity = sdk.enrollment() ?: return null
+            if (expectedId != null && (sdk !is HuiXinDirectSdk.WithAuthorizationId ||
+                identity.authorizationId != expectedId)) return null
+            if (identity.authorizationId?.let { !publicId.matches(it) } == true) return null
             if (appId != "dev.codex.hfutcampus.huixintest" || identity.packageName != appId ||
                 !identity.issuer.matches(Regex("[a-zA-Z0-9_.-]{1,100}"))) return null
             val uri = runCatching { URI(identity.origin) }.getOrNull() ?: return null

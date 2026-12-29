@@ -11,6 +11,7 @@ import java.util.ServiceConfigurationError
 internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provider {
     private var gateway: HuiXinGateway? = null
     private var operator: HuiXinDirectSdk? = null
+    private var authorizationId: String? = null
     private var direct: HuiXinDirect? = null
     private var invalid = false
 
@@ -19,10 +20,17 @@ internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provi
         if (BuildConfig.HUIXIN_DIRECT) {
             // Static APK class path only. Never accept a plugin, URI or arbitrary class name.
             try {
-                check(assets.list("")?.contains("huixin-test-grant.json") != true)
+                val files = checkNotNull(assets.list(""))
+                check("huixin-test-grant.json" !in files)
+                val config = "huixin-direct-authorization.json"
+                check((config in files) == BuildConfig.HUIXIN_AUTH_ID_CONFIGURED)
                 val type = HuiXinDirectSdk::class.java
                 val sdk = ServiceLoader.load(type, type.classLoader).single()
                 sdk.initialize(this)
+                if (BuildConfig.HUIXIN_AUTH_ID_CONFIGURED) {
+                    val text = assets.open(config).bufferedReader(Charsets.US_ASCII).use { it.readText() }
+                    authorizationId = HuiXinDirect.selectAuthorization(sdk, text)
+                }
                 operator = sdk
             } catch (_: ServiceConfigurationError) {
                 invalid = true
@@ -49,7 +57,7 @@ internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provi
         val sdk = operator ?: return null
         // Enrollment may finish after initialization. Once bound, stay with that identity for
         // this process so an old confirmation never switches providers in the background.
-        if (direct == null) direct = runCatching { HuiXinDirect.open(sdk, packageName) }.getOrNull()
+        if (direct == null) direct = runCatching { HuiXinDirect.open(sdk, packageName, authorizationId) }.getOrNull()
         return direct?.takeIf { it.active() }
     }
 
@@ -58,6 +66,8 @@ internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provi
 
     override val unavailableReason: String? get() = when {
         BuildConfig.HUIXIN_DIRECT && invalid -> "直付组件初始化失败，请核对授权组件和测试包版本。未提交任何订单。"
+        BuildConfig.HUIXIN_DIRECT && authorizationId != null && huiXinClient == null ->
+            "直付组件尚未确认当前授权。请核对授权编号、测试包名和签名证书。"
         BuildConfig.HUIXIN_DIRECT && huiXinClient == null -> "支付服务未开通或授权已失效。请核对服务方为本应用开通的权限，重新启动后再试。"
         BuildConfig.HUIXIN_DIRECT -> null
         invalid -> "缴费授权配置无效，请重新构建测试包。"

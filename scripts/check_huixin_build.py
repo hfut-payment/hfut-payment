@@ -12,8 +12,10 @@ import zipfile
 
 from build_huixin_test import GRANT, SECRET, URL, configure, check_archive, version_code
 from build_huixin_test import configure_direct, DESCRIPTOR, SDK_FILE, SDK_HASH
+from build_huixin_test import configure_authorization, AUTH_ID, AUTH_DIR, AUTH_ASSET
 from huixin_grant import ASSET, LIFETIME, endpoint, issue, verify
 from huixin_gateway import dispatch
+from sign_huixin_test import signing_input, STORE, PASSWORD, CERT, ROOT
 
 
 class Packaging(unittest.TestCase):
@@ -90,6 +92,72 @@ class Packaging(unittest.TestCase):
             check_archive(out, "", "", None, self.version)
         with self.assertRaises(ValueError):
             check_archive(out, "", "", None, self.version, "other.Other")
+
+    def test_registration_optional(self):
+        for provider in (None, "fixture.Locked"):
+            env = {AUTH_DIR: "stale", AUTH_ID: ""}
+            self.assertIsNone(configure_authorization(env, self.path, provider))
+            self.assertFalse(env)
+        self.assertFalse(list(self.path.iterdir()))
+
+    def test_registration_rejected(self):
+        for public_id in ("fixture\n", " ", "授权", ".prefix", "A" * 97, "bad/id", "https://example.invalid"):
+            env = {AUTH_DIR: "stale", AUTH_ID: public_id}
+            with self.assertRaises(ValueError) as error:
+                configure_authorization(env, self.path, "fixture.Locked")
+            self.assertFalse(env)
+            if public_id.strip():
+                self.assertNotIn(public_id, str(error.exception))
+        for provider, env in [(None, {}), (None, {SECRET: self.key, URL: self.url}),
+                              ("fixture.Locked", {SECRET: self.key}), ("fixture.Locked", {URL: self.url})]:
+            with self.assertRaises(ValueError):
+                configure_authorization({**env, AUTH_ID: "fixture"}, self.path, provider)
+        self.assertFalse(list(self.path.iterdir()))
+
+    def test_registration_packaging(self):
+        public_id = "Demo-id:20.0_1" + "x" * 82
+        env = {**self.sdk_fixture(), AUTH_DIR: "stale", AUTH_ID: public_id}
+        provider = configure_direct(env, self.path, True)
+        config = configure_authorization(env, self.path, provider)
+        self.assertNotIn(AUTH_ID, env)
+        self.assertEqual(json.loads(config), {"authorizationId": public_id})
+        self.assertEqual((Path(env[AUTH_DIR]) / AUTH_ASSET).read_bytes(), config)
+        self.assertEqual(configure(env, self.path, self.version), ("", "", None))
+        for actual in (None, b"stale", config):
+            out = self.archive(None)
+            with zipfile.ZipFile(out, "a") as z:
+                z.writestr(DESCRIPTOR, provider)
+                if actual is not None:
+                    z.writestr("assets/" + AUTH_ASSET, actual)
+            if actual != config:
+                with self.assertRaises(ValueError):
+                    check_archive(out, "", "", None, self.version, provider, config)
+            else:
+                check_archive(out, "", "", None, self.version, provider, config)
+                with self.assertRaises(ValueError):
+                    check_archive(out, "", "", None, self.version, provider)
+
+    def test_registration_without_sdk(self):
+        out = self.archive(None)
+        with zipfile.ZipFile(out, "a") as z:
+            z.writestr("assets/" + AUTH_ASSET, b"stale")
+        for expected in (None, b"stale"):
+            with self.assertRaises(ValueError):
+                check_archive(out, "", "", None, self.version, None, expected)
+
+    def test_android_test_signing(self):
+        self.assertIsNone(signing_input({}))
+        data = {STORE: base64.b64encode(b"test-only").decode(), PASSWORD: self.key, CERT: "A" * 64}
+        env = dict(data, KEEP="ok")
+        self.assertEqual(signing_input(env), (b"test-only", self.key, "a" * 64))
+        self.assertEqual(env, {"KEEP": "ok"})
+        release = (ROOT / "scripts/release-certificate.sha256").read_text(encoding="ascii").strip()
+        for bad in ({STORE: ""}, {CERT: ""}, {PASSWORD: ""}, {STORE: "**"}, {CERT: "a" * 63}, {CERT: release}):
+            env = {**data, **bad}
+            with self.assertRaises(ValueError) as error:
+                signing_input(env)
+            self.assertFalse(env)
+            self.assertNotIn(self.key, str(error.exception))
 
     def test_incomplete(self):
         cases = [{SECRET: self.key}, {URL: self.url}, {SECRET: "bad", URL: self.url},

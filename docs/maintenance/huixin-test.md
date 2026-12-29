@@ -1,6 +1,14 @@
 # 应用内直付测试
 
-`2.0.30-beta.3` 在 `test/huixin-2.0.30` 分支提供独立的 Android 直付路径。直付包不使用 beta.2 的网关授权、不打开外部应用、不带离线演练入口。自动充值关闭。**这里提供的是客户端和适配接口。仓库没有慧新易校为 payfor 工大开通的支付组件，真实扣款与到账仍待服务方联调。**
+`2.0.30-beta.4` 在 `test/huixin-2.0.30` 分支提供独立的 Android 直付路径。直付包不使用 beta.2 的网关授权、不打开外部应用、不带离线演练入口。自动充值关闭。**这里提供的是客户端和适配接口。仓库没有慧新易校为 payfor 工大开通的支付组件，真实扣款与到账仍待服务方联调。**
+
+## 已拿到授权时怎么打包
+
+1. 先确认服务方交付了**适配本项目接口的支付组件**，并为测试包 `dev.codex.hfutcampus.huixintest` 及其签名证书开通了直付和订单查询。若只拿到授权函、密钥或普通厂商 SDK，仍需完成组件适配。下文的 `payfor-huixin-api.jar` 只包含接口，不能作为支付组件上传。
+2. 在 [GitHub 环境设置](https://github.com/hfut-payment/hfut-payment/settings/environments) 的 `huixin-test` 下配置组件地址、校验值。若组件要求选择授权，填入 `HUIXIN_DIRECT_AUTH_ID`。它会随 APK 公开，只能填服务方允许公开的授权编号。不要填支付密钥、私钥、访问令牌、密码或任何保密材料。
+3. 在 [Android release](https://github.com/hfut-payment/hfut-payment/actions/workflows/release.yml) 选择测试分支手动运行，下载 `payfor-huixin-direct`。安装后先核对开通状态。组件确认授权、账户登录并逐笔确认后才能尝试扣款。
+
+`HUIXIN_DIRECT_AUTH_ID` 是本项目定义的可选配置。服务方没有公开编号或组件可自行开通时请留空。配置此项后，组件必须实现 `HuiXinDirectSdk.WithAuthorizationId`，并在独立核验后返回完全相同的编号。编号有误、未开通或授权失效时不会改用其他授权或网关。
 
 ## 目前能验证什么
 
@@ -17,7 +25,8 @@
 | 方法 | 组件职责 |
 | --- | --- |
 | `initialize` | 只初始化本机环境，不发起交易。 |
-| `enrollment` | 无阻塞地检查本应用的支付权限。未开通、凭据过期或被撤销时返回空值。已开通时返回稳定的服务方标识、HTTPS 来源地址和包名 `dev.codex.hfutcampus.huixintest`。 |
+| `selectAuthorization` | 仅在配置公开编号时调用一次，位于 `initialize` 之后、首次 `enrollment` 之前。组件必须独立核实应用、签名证书及该编号的实时权限，不得仅把传入的值当作授权。 |
+| `enrollment` | 无阻塞地检查本应用的支付权限。未开通、凭据过期或被撤销时返回空值。已开通时返回稳定的服务方标识、HTTPS 来源地址和包名 `dev.codex.hfutcampus.huixintest`。有授权编号时通过 `Enrollment` 的第四个参数 `authorizationId` 返回核准值。原三参数构造方法保留。 |
 | `resolve` | 通过受保护的连接重新核验用户、项目、收款对象，返回学校核准的缴费数据。不可直接使用旧 HTTP 查询返回的收款信息。 |
 | `pay` | 使用获准的 SDK 验证用户、签名并提交客户端给出的单步表单。固定服务方，禁止重定向、自动重试、记录请求凭据及支付验证数据。核实响应后返回布尔成功标记和相应数据。 |
 | `inspect` | 按订单号取得受信订单信息，核对真实用户、收款目标、项目、金额（整数分）和最终状态。不能把请求值直接回填，不能仅凭返回文字、余额变化或 HTTP 状态码判断到账。 |
@@ -28,12 +37,17 @@
 
 **本机**使用 `HUIXIN_DIRECT_SDK` 指向经审核的组件文件，`HUIXIN_DIRECT_SDK_SHA256` 填入来自可信发布渠道的独立 SHA-256 摘要。在未设置旧网关变量的终端运行以下命令。
 
+以下占位值必须替换。仅在组件需要公开编号时设置第三个变量。
+
 ```powershell
+$env:HUIXIN_DIRECT_SDK = 'C:\path\to\provider.aar'
+$env:HUIXIN_DIRECT_SDK_SHA256 = '<服务方提供并独立核对过的文件 SHA-256>'
+$env:HUIXIN_DIRECT_AUTH_ID = '<服务方允许公开的授权编号>'
 python scripts/check_huixin_build.py
 python scripts/build_huixin_test.py --require-direct
 ```
 
-组件最大 64 MiB。缺少组件、校验值不符、服务声明缺失、混用网关参数或 APK 内发现旧授权都会中止打包。输出位于 `app/build/outputs/apk/huixinTest/app-huixinTest.apk`，同目录有 SHA-256 校验文件。失败后不要使用以前的 APK。
+若组件自行开通，请在当前 PowerShell 执行 `$env:HUIXIN_DIRECT_AUTH_ID = $null` 清除旧值。组件最大 64 MiB。缺少组件、校验值不符、服务声明缺失、服务实现与所选接口不兼容、混用网关参数或 APK 内发现旧授权都会中止打包。输出位于 `app/build/outputs/apk/huixinTest/app-huixinTest.apk`，同目录有 SHA-256 校验文件。失败后不要使用以前的 APK。
 
 **GitHub Actions** 仅适用于获准公开分发且不含任何长期密钥的组件。进入 [Settings → Environments](https://github.com/hfut-payment/hfut-payment/settings/environments)，把 `huixin-test` 允许部署的分支限定为 `test/huixin-2.0.30`，审核提交及组件后在 Environment variables 配置以下项目。
 
@@ -41,20 +55,35 @@ python scripts/build_huixin_test.py --require-direct
 | --- | --- |
 | `HUIXIN_DIRECT_SDK_URL` | 公开 GitHub Release 中已审核的 JAR 或 AAR 下载地址，不带查询串和凭据 |
 | `HUIXIN_DIRECT_SDK_SHA256` | 独立核实的 64 位十六进制文件摘要 |
+| `HUIXIN_DIRECT_AUTH_ID` | 选填。服务方允许公开的授权编号，区分大小写。长度 1 至 96 个字符，首位为英文字母或数字，其余可用英文字母、数字及 `_`、`.`、`:`、`-` |
 | `HUIXIN_TEST_MODE` | 选填。留空或填 `direct` 使用直付 |
 
-进入 [Android release](https://github.com/hfut-payment/hfut-payment/actions/workflows/release.yml) 手动运行，选择 `test/huixin-2.0.30`，不要勾选 `signed_candidate`。产物 `payfor-huixin-direct` 保留一天。打包不会创建正式标签或 Release。测试包使用 Android 调试证书，关闭调试功能。不同构建机的证书可能不同，若服务方绑定证书，须确认当前测试证书已获准。不能分发的组件只在获准的本机环境构建。
+进入 [Android release](https://github.com/hfut-payment/hfut-payment/actions/workflows/release.yml) 手动运行，选择 `test/huixin-2.0.30`，不要勾选 `signed_candidate`。产物 `payfor-huixin-direct` 保留一天。打包不会创建正式标签或 Release。测试包默认使用 Android 调试证书，关闭调试功能。在工作流的 `Verify test APK signature` 步骤查看 `Signer #1 certificate SHA-256 digest`。它与组件文件摘要不同。不同构建机的证书可能不同，若服务方绑定证书，须确认当前测试证书已获准。不能分发的组件只在获准的本机环境构建。
+
+### 服务方绑定签名证书时
+
+若需要跨构建机保持同一测试身份，先准备专用于 `dev.codex.hfutcampus.huixintest` 的 Android 测试证书，再把**测试证书的 SHA-256 指纹**交给服务方登记。请勿上传正式发布证书的私钥或支付密钥。下面三项仅用于 Android 测试包签名。
+
+在同一个 `huixin-test` 环境中配置以下三项，或全部留空以使用默认测试证书。
+
+| 存放位置 | 名称 | 内容 |
+| --- | --- | --- |
+| Environment variables | `HUIXIN_TEST_APK_CERT_SHA256` | 获准的 Android 测试证书指纹，64 位十六进制，不含冒号 |
+| Environment secrets | `HUIXIN_TEST_APK_P12_B64` | 仅含一个测试签名身份和一张自签名证书的 PKCS#12 文件的 Base64 |
+| Environment secrets | `HUIXIN_TEST_APK_PASSWORD` | 该测试密钥库和密钥共用的密码 |
+
+这一步只对直付测试包生效。签名脚本在构建完成后运行。缺项、指纹不符、与正式版同证书、包名或版本不符、文件校验失败都会停止上传。重签后再次验签并刷新 APK 摘要。若本机构建需使用同一测试证书，可在受控环境准备同名变量，设置 `JAVA_HOME` 和 `ANDROID_HOME`，安装 Android Build Tools 35.0.0，在直付构建成功后运行 `python scripts/sign_huixin_test.py`。
 
 ## 联调与验收
 
 1. 安装后先核对直付组件的开通状态和服务域名。未开通时不允许输入支付密码。启动页显示组件就绪也不能证明该账户已经扣款成功。
-2. 使用服务方批准的测试账号进入费用详情，选定常规电费、空调电费、校园网或洗浴。首次保存六位密码只写入本机加密存储，仍须核对目标和金额，逐笔点击确认。换账户或换服务后旧密码不会复用。
+2. 使用服务方批准的测试账号进入费用详情，选定常规电费、空调电费、校园网或洗浴。首次保存六位密码只写入本机加密存储，仍须核对目标和金额，逐笔点击确认。换账户、换服务或换授权编号后旧密码不会复用。
 3. 首次下单后和扣款前分别核实订单。结果不确定时核对学校账单和实际到账情况，不自动重提。验证换用户、变更金额、收款方变化、断网、重复点击、撤销授权和支付拒绝。
 4. 旧版部分登录与查询接口仍使用 HTTP。联调须使用获准的隔离环境。未完成真实扣款与到账验证前，不合入主分支、不发正式包。
 
 ## 兼容 beta.2
 
-手动指定 `HUIXIN_TEST_MODE=gateway` 才会在 Actions 选择此前的测试网关。该模式需要 `HUIXIN_PAYMENT_KEY` 和 `HUIXIN_PAYMENT_URL`。前者只签发 8 小时的网关测试授权。两个变量都不参与直付构建。仅运行普通无配置的本机 `assembleHuixinTest` 或无参数构建脚本可测试离线样例。
+手动指定 `HUIXIN_TEST_MODE=gateway` 才会在 Actions 选择此前的测试网关。该模式需要 `HUIXIN_PAYMENT_KEY` 和 `HUIXIN_PAYMENT_URL`。前者只签发 8 小时的网关测试授权。两个变量都不参与直付构建。使用网关模式前须清空直付授权编号。仅运行普通无配置的本机 `assembleHuixinTest` 或无参数构建脚本可测试离线样例。
 
 ### 旧版网关协议
 

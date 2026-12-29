@@ -50,6 +50,7 @@ jobs:
           MODE: ${{ vars.HUIXIN_TEST_MODE }}
           SDK_URL: ${{ vars.HUIXIN_DIRECT_SDK_URL }}
           HUIXIN_DIRECT_SDK_SHA256: ${{ vars.HUIXIN_DIRECT_SDK_SHA256 }}
+          HUIXIN_DIRECT_AUTH_ID: ${{ vars.HUIXIN_DIRECT_AUTH_ID }}
         run: |
           set -euo pipefail
           [[ -z "$MODE" || "$MODE" == direct ]] || { echo "::error::Invalid HuiXin test mode"; exit 1; }
@@ -67,9 +68,17 @@ jobs:
         env:
           HUIXIN_PAYMENT_KEY: ${{ secrets.HUIXIN_PAYMENT_KEY }}
           HUIXIN_PAYMENT_URL: ${{ vars.HUIXIN_PAYMENT_URL }}
+          HUIXIN_DIRECT_AUTH_ID: ${{ vars.HUIXIN_DIRECT_AUTH_ID }}
         run: python3 scripts/build_huixin_test.py --require-gateway
+      - name: Apply a fixed Android test certificate if configured
+        if: vars.HUIXIN_TEST_MODE != 'gateway'
+        env:
+          HUIXIN_TEST_APK_P12_B64: ${{ secrets.HUIXIN_TEST_APK_P12_B64 }}
+          HUIXIN_TEST_APK_PASSWORD: ${{ secrets.HUIXIN_TEST_APK_PASSWORD }}
+          HUIXIN_TEST_APK_CERT_SHA256: ${{ vars.HUIXIN_TEST_APK_CERT_SHA256 }}
+        run: python3 scripts/sign_huixin_test.py
       - name: Verify test APK signature
-        run: '"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify app/build/outputs/apk/huixinTest/app-huixinTest.apk'
+        run: '"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/huixinTest/app-huixinTest.apk'
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ vars.HUIXIN_TEST_MODE == 'gateway' && 'payfor-huixin-test' || 'payfor-huixin-direct' }}

@@ -23,6 +23,7 @@ def withBand = wearSdk.isFile()
 // Only an explicitly reviewed, self-contained payment SDK can join the isolated test variant.
 def directPath = providers.environmentVariable('HFUT_HUIXIN_DIRECT_FILE').orNull
 def directHash = providers.environmentVariable('HFUT_HUIXIN_DIRECT_HASH').orNull
+def authorizationAssets = providers.environmentVariable('HFUT_HUIXIN_AUTH_DIR').orNull
 if ((directPath == null) != (directHash == null)) {
     throw new GradleException('Incomplete direct payment SDK configuration.')
 }
@@ -96,6 +97,7 @@ android {
             signingConfig signingConfigs.debug
             debuggable false
             buildConfigField 'boolean', 'HUIXIN_DIRECT', (directSdk != null).toString()
+            buildConfigField 'boolean', 'HUIXIN_AUTH_ID_CONFIGURED', (authorizationAssets != null).toString()
             buildConfigField 'String', 'DAILY_USAGE_URL', '""'
             buildConfigField 'String', 'DAILY_USAGE_KEY', '""'
             buildConfigField 'String', 'APP_UPDATE_FEED', '""'
@@ -105,7 +107,16 @@ android {
     }
 
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/paymentAssets'))
-    // Only a temporary, scoped test grant reaches Gradle. Keep release/debug completely separate.
+    // Only a public registration ID or a scoped test grant reaches the isolated test assets.
+    if (authorizationAssets != null) {
+        def inputDir = file(authorizationAssets)
+        def filename = 'huixin-direct-authorization.json'
+        if (directSdk == null || !inputDir.isDirectory() || inputDir.list().toList() != [filename] ||
+            !new File(inputDir, filename).isFile()) {
+            throw new GradleException('Invalid direct payment registration configuration.')
+        }
+        sourceSets.huixinTest.assets.srcDir(inputDir)
+    }
     def grantAssets = providers.environmentVariable('HFUT_HUIXIN_GRANT_DIR').orNull
     if (grantAssets) {
         if (directSdk != null) throw new GradleException('Direct payments cannot use a test gateway grant.')
