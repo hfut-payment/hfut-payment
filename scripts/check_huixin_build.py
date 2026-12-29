@@ -1,5 +1,7 @@
 """Offline packaging regression checks. Uses only ephemeral synthetic keys."""
 import base64
+import hashlib
+import io
 import json
 from pathlib import Path
 import secrets
@@ -9,6 +11,7 @@ import uuid
 import zipfile
 
 from build_huixin_test import GRANT, SECRET, URL, configure, check_archive, version_code
+from build_huixin_test import configure_direct, DESCRIPTOR, SDK_FILE, SDK_HASH
 from huixin_grant import ASSET, LIFETIME, endpoint, issue, verify
 from huixin_gateway import dispatch
 
@@ -40,6 +43,53 @@ class Packaging(unittest.TestCase):
             check_archive(self.archive(b"stale"), "", "", None, self.version)
         with self.assertRaises(ValueError):
             configure({}, self.path, self.version, require=True)
+
+    def sdk_fixture(self, *, aar=False, provider="fixture.Locked", implementation=True):
+        binary = io.BytesIO()
+        with zipfile.ZipFile(binary, "w") as jar:
+            jar.writestr(DESCRIPTOR, provider)
+            if implementation:
+                jar.writestr("fixture/Locked.class", bytes.fromhex("cafebabe"))
+        source = self.path / ("input.aar" if aar else "input.jar")
+        if aar:
+            with zipfile.ZipFile(source, "w") as outer:
+                outer.writestr("classes.jar", binary.getvalue())
+        else:
+            source.write_bytes(binary.getvalue())
+        return {SDK_FILE: str(source), SDK_HASH: hashlib.sha256(source.read_bytes()).hexdigest()}
+
+    def test_direct_required(self):
+        stale = {"HFUT_HUIXIN_DIRECT_FILE": "old", "HFUT_HUIXIN_DIRECT_HASH": "old"}
+        self.assertIsNone(configure_direct(stale, self.path))
+        self.assertFalse(stale)
+        valid = self.sdk_fixture()
+        for config in [{}, {SDK_FILE: valid[SDK_FILE]}, {SDK_HASH: valid[SDK_HASH]},
+                       {**valid, SDK_HASH: "0"*64}, {**valid, SECRET: self.key}, {**valid, URL: self.url}]:
+            with self.assertRaises(ValueError):
+                configure_direct(config, self.path, True)
+        for invalid in [dict(provider=""), dict(provider="fixture.Locked\nother.Other"),
+                        dict(provider="invalid/foo"), dict(implementation=False)]:
+            with self.assertRaises(ValueError):
+                configure_direct(self.sdk_fixture(**invalid), self.path, True)
+
+    def test_direct_packaging(self):
+        for aar in (False, True):
+            env = self.sdk_fixture(aar=aar)
+            self.assertEqual(configure_direct(env, self.path, True), "fixture.Locked")
+            self.assertEqual(set(env), {"HFUT_HUIXIN_DIRECT_FILE", "HFUT_HUIXIN_DIRECT_HASH"})
+            source = Path(env["HFUT_HUIXIN_DIRECT_FILE"])
+            self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), env["HFUT_HUIXIN_DIRECT_HASH"])
+            self.assertEqual(configure(env, self.path, self.version), ("", "", None))
+        out = self.archive(None)
+        with self.assertRaises(ValueError):
+            check_archive(out, "", "", None, self.version, "fixture.Locked")
+        with zipfile.ZipFile(out, "a") as z:
+            z.writestr(DESCRIPTOR, "fixture.Locked\n")
+        check_archive(out, "", "", None, self.version, "fixture.Locked")
+        with self.assertRaises(ValueError):
+            check_archive(out, "", "", None, self.version)
+        with self.assertRaises(ValueError):
+            check_archive(out, "", "", None, self.version, "other.Other")
 
     def test_incomplete(self):
         cases = [{SECRET: self.key}, {URL: self.url}, {SECRET: "bad", URL: self.url},

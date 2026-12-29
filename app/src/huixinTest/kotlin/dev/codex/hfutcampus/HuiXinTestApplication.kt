@@ -4,14 +4,35 @@ import android.app.Application
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.ServiceLoader
+import java.util.ServiceConfigurationError
 
 /** Test build only. No runtime override via intent, plugin, settings, shared storage or URLs. */
 internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provider {
     private var gateway: HuiXinGateway? = null
+    private var operator: HuiXinDirectSdk? = null
+    private var direct: HuiXinDirect? = null
     private var invalid = false
 
     override fun onCreate() {
         super.onCreate()
+        if (BuildConfig.HUIXIN_DIRECT) {
+            // Static APK class path only. Never accept a plugin, URI or arbitrary class name.
+            try {
+                check(assets.list("")?.contains("huixin-test-grant.json") != true)
+                val type = HuiXinDirectSdk::class.java
+                val sdk = ServiceLoader.load(type, type.classLoader).single()
+                sdk.initialize(this)
+                operator = sdk
+            } catch (_: ServiceConfigurationError) {
+                invalid = true
+            } catch (_: LinkageError) {
+                invalid = true
+            } catch (_: Exception) {
+                invalid = true
+            }
+            return
+        }
         try {
             val path = "huixin-test-grant.json"
             if (assets.list("")?.contains(path) != true) return
@@ -23,10 +44,22 @@ internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provi
         }
     }
 
+    @Synchronized
+    private fun currentDirect(): HuiXinDirect? {
+        val sdk = operator ?: return null
+        // Enrollment may finish after initialization. Once bound, stay with that identity for
+        // this process so an old confirmation never switches providers in the background.
+        if (direct == null) direct = runCatching { HuiXinDirect.open(sdk, packageName) }.getOrNull()
+        return direct?.takeIf { it.active() }
+    }
+
     override val huiXinClient: HuiXinPaymentChannel.AuthorizedClient?
-        get() = gateway?.takeIf { it.active() }
+        get() = if (BuildConfig.HUIXIN_DIRECT) currentDirect() else gateway?.takeIf { it.active() }
 
     override val unavailableReason: String? get() = when {
+        BuildConfig.HUIXIN_DIRECT && invalid -> "直付组件初始化失败，请核对授权组件和测试包版本。未提交任何订单。"
+        BuildConfig.HUIXIN_DIRECT && huiXinClient == null -> "支付服务未开通或授权已失效。请核对服务方为本应用开通的权限，重新启动后再试。"
+        BuildConfig.HUIXIN_DIRECT -> null
         invalid -> "缴费授权配置无效，请重新构建测试包。"
         gateway == null -> "未配置缴费服务，请安装带有效授权的测试包。可在启动页离线试用，不会扣款。"
         huiXinClient == null -> "测试授权已过期或设备时间不符，请检查时间或更新测试包。"
@@ -35,6 +68,7 @@ internal class HuiXinTestApplication : Application(), HuiXinPaymentChannel.Provi
 
     fun status(): String {
         unavailableReason?.let { return it }
+        direct?.let { return "应用内直付 · ${it.serviceHost}。支付组件已就绪。确认缴费可能真实扣款，请核对账户和金额。" }
         val client = gateway ?: return "未配置缴费服务。"
         val until = Instant.ofEpochSecond(client.expiresAt).atOffset(ZoneOffset.ofHours(8))
             .format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))

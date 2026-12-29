@@ -23,6 +23,7 @@ internal class HuiXinPaymentChannel(private val client: AuthorizedClient) : Camp
 
         fun order(session: String, approval: CommunityBudget.Approval, destination: JSONObject): JSONObject
         fun keyboard(session: String, order: String, service: CommunityBudget.Service): JSONObject
+        fun readyToSettle(session: String, order: String, approval: CommunityBudget.Approval): Boolean = true
 
         // Only a final, provider-verified result is a settlement. A request acknowledgement is not sufficient.
         fun settle(session: String, order: String, approval: CommunityBudget.Approval,
@@ -51,6 +52,9 @@ internal class HuiXinPaymentChannel(private val client: AuthorizedClient) : Camp
         val digits = keys.opt(id) as? String ?: return null
         return CampusRecharge.Keyboard(id, digits)
     }
+
+    override fun readyToSettle(session: String, order: String, approval: CommunityBudget.Approval) =
+        client.readyToSettle(session, order, approval)
 
     override fun confirm(session: String, order: String, approval: CommunityBudget.Approval,
                          keyboardId: String, mappedPassword: String): CampusRecharge.Confirmation {

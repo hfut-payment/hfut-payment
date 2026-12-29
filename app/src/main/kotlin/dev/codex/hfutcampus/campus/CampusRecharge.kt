@@ -31,6 +31,7 @@ internal class CampusRecharge(private val app: Context) {
 
         fun createOrder(session: String, approval: CommunityBudget.Approval, destination: JSONObject): String?
         fun keyboard(session: String, order: String, service: CommunityBudget.Service): Keyboard?
+        fun readyToSettle(session: String, order: String, approval: CommunityBudget.Approval): Boolean = true
         fun confirm(session: String, order: String, approval: CommunityBudget.Approval,
                     keyboardId: String, mappedPassword: String): Confirmation
     }
@@ -242,6 +243,11 @@ internal class CampusRecharge(private val app: Context) {
                 return Receipt("支付键盘格式异常，请稍后再试")
             }
             val encoded = password.map(keyboard.digits::indexOf).joinToString("")
+            validate()
+            // A provider read may take time. Re-check foreground, user, PIN and destination before
+            // reserving an order so a cancellation during verification cannot reach the debit.
+            if (!channel.readyToSettle(session, order, approval))
+                return Receipt("学校未确认订单信息，请核对充值账户和金额。未提交扣款。")
             validate()
             val consumed = AtomicBoolean(false)
             val result = submit(order) { commitSession ->

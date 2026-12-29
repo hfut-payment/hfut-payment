@@ -1316,7 +1316,8 @@ class MainActivity : Activity() {
             return
         }
         if (!CampusRecharge.inAppPaymentsAvailable(this)) {
-            (application as? HuiXinPaymentChannel.Provider)?.unavailableReason?.let { reason ->
+            (application as? HuiXinPaymentChannel.Provider)?.let { provider ->
+                val reason = provider.unavailableReason ?: "缴费服务状态已变化，请重新打开。"
                 val page = sheet("$title · 应用内缴费", reason)
                 page.action("查看账单", false, false) {
                     page.dismiss()

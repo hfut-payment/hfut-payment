@@ -39,6 +39,22 @@ class HuiXinCheckActivity : Activity() {
         header.addView(label(BuildConfig.VERSION_NAME, 12, CampusUi.MUTED))
         content.append(header)
 
+        if (BuildConfig.HUIXIN_DIRECT) {
+            val panel = CampusUi.column(this).apply {
+                background = CampusUi.shape(this@HuiXinCheckActivity, CampusUi.WHITE, 24f)
+                setPadding(dp(18), dp(18), dp(18), dp(18))
+            }
+            panel.append(label("应用内直付", 20).also(CampusUi::medium))
+            notice = label("", 15, CampusUi.INK)
+            panel.append(notice, 12)
+            panel.append(label("宣城校区 · 常规电费、空调电费、校园网、洗浴", 13, CampusUi.MUTED), 12)
+            content.append(panel, 18)
+            content.append(CampusUi.button(this, "进入校园卡", true, false) {
+                startActivity(Intent(this, MainActivity::class.java))
+            }, 16)
+            return
+        }
+
         val card = CampusUi.column(this).apply {
             background = CampusUi.shape(this@HuiXinCheckActivity, CampusUi.WHITE, 24f)
             setPadding(dp(18), dp(18), dp(18), dp(14))

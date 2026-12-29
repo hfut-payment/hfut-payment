@@ -1,43 +1,62 @@
-# 应用内缴费测试打包
+# 应用内直付测试
 
-适用于 `test/huixin-2.0.30` 的 `huixinTest` 变体。默认只提供离线自检和演练，未向学校申请或部署支付服务。配置后，手动确认可能真实扣款。请先使用服务方提供的测试账户和测试环境。
+`2.0.30-beta.3` 在 `test/huixin-2.0.30` 分支提供独立的 Android 直付路径。直付包不使用 beta.2 的网关授权、不打开外部应用、不带离线演练入口。自动充值关闭。**这里提供的是客户端和适配接口。仓库没有慧新易校为 payfor 工大开通的支付组件，真实扣款与到账仍待服务方联调。**
 
-## 一次性配置
+## 目前能验证什么
 
-先由校方或获准的服务商提供支持下述协议的 HTTPS 地址及网关授权密钥。网关要能对校园卡用户进行认证，使用获准的支付 SDK 签名和验证最终扣款结果。仓库带有服务端校验和转接代码，不能代替服务方 SDK。
+对照聚在工大的[接口文档](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/docs/HfutApi.md)、[当前项目枚举](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/network-api/src/main/java/com/hfut/schedule/network/api/model/response/json/huixin/HuiXinFeeType.kt)、[支付调用](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/app/src/main/java/com/hfut/schedule/logic/network/repo/HuiXinRepository.kt#L132-L219)和[网络配置](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/network-api/src/main/java/com/hfut/schedule/network/api/impl/HuiXinServiceCreator.kt)核对了三步支付操作。旧文档部分编号已过时。宣城电费、校园网和洗浴的当前项目编号依次为 414、417 和 445。付款前必须以服务端核准的收款项目和账户为准。
 
-在 GitHub 的 [Settings → Environments](https://github.com/hfut-payment/hfut-payment/settings/environments) 创建 `huixin-test`。将允许的部署分支限定为 `test/huixin-2.0.30`，只允许运行已审阅的提交。在这个环境添加以下两项。
+[客户端](../../app/src/huixinTest/kotlin/dev/codex/hfutcampus/HuiXinDirect.kt)负责金额、订单、键盘、用户确认和查单流程。支付请求由服务方授权的 Android 组件直接签名并发送。客户端不复制其他应用的身份或长期密钥，不通过普通插件加载支付代码。
 
-| 名称 | 在哪里设置 | 作用 |
-| --- | --- | --- |
-| `HUIXIN_PAYMENT_KEY` | Environment secrets | 与授权测试网关共享的高熵构建凭据，32 至 512 个可打印 ASCII 字符，不含空白。用于产生限时测试授权。 |
-| `HUIXIN_PAYMENT_URL` | Environment variables | 服务方核准的 HTTPS POST 完整地址。使用小写域名和明确路径，路径只用字母、数字、下划线、连字符和斜杠。禁止查询参数、片段、端口和内嵌账号。 |
+## 服务方对接
 
-后续在同一服务上轮换网关密钥时，只需同时更新服务端配置和同名 Secret，再重新打包。支付机构的长期签名密钥由服务方保管。不要把支付密码、Android 发布证书、其他客户端的固定密钥或原始商户私钥填入这个变量。**如果申请到的材料只有机构签名密钥，还需要服务方的 SDK 或网关把下述操作接到实际支付系统。**
+以下是本项目为适配支付服务定义的接口。普通厂商 SDK 需要接到这个接口后才能随包构建。原始支付密钥或任意一个 AAR 文件都不能直接启用。接入前需要确认服务方对测试包名、签名证书、测试账户和四个缴费项目的准入，以及 HTTPS 支付和查单方式。
 
-## GitHub 手动打包
+运行 `./gradlew :app:huixinDirectApi`（Windows 使用 `.\gradlew.bat`），将生成的 `app/build/huixin-api/payfor-huixin-api.jar` 作为组件的 `compileOnly` 依赖。它只包含[接口定义](../../app/src/huixinTest/kotlin/dev/codex/hfutcampus/HuiXinDirectSdk.kt)。使用 Android 系统自带的 `org.json`。提供一个公开、可无参构造的实现类，在 JAR 的 `META-INF/services/dev.codex.hfutcampus.HuiXinDirectSdk` 写入唯一实现类全名。交付自包含 JAR 或 AAR。AAR 的实现及服务描述需放在主 `classes.jar` 中。
 
-1. 进入 [Actions → Android release](https://github.com/hfut-payment/hfut-payment/actions/workflows/release.yml)，选择 Run workflow。
-2. 分支选 `test/huixin-2.0.30`，不要选中 `signed_candidate`。运行的任务为 `huixin-test`，不创建版本标签和 Release。
-3. 从 Artifacts 下载 `payfor-huixin-test`。其中包含独立测试 APK 和对应 SHA-256。产物保留一天。公开仓库的构建产物可能被其他人下载，服务端应使用独立的测试账户准入名单。
-4. 打开「payfor工大测试」核对网关域名和有效期。未配置、已过期和无效配置都不会提示用户输入支付密码。调试证书在不同构建机上可能不同，无法覆盖安装时请核对包名和证书，避免误删正式版。
+| 方法 | 组件职责 |
+| --- | --- |
+| `initialize` | 只初始化本机环境，不发起交易。 |
+| `enrollment` | 无阻塞地检查本应用的支付权限。未开通、凭据过期或被撤销时返回空值。已开通时返回稳定的服务方标识、HTTPS 来源地址和包名 `dev.codex.hfutcampus.huixintest`。 |
+| `resolve` | 通过受保护的连接重新核验用户、项目、收款对象，返回学校核准的缴费数据。不可直接使用旧 HTTP 查询返回的收款信息。 |
+| `pay` | 使用获准的 SDK 验证用户、签名并提交客户端给出的单步表单。固定服务方，禁止重定向、自动重试、记录请求凭据及支付验证数据。核实响应后返回布尔成功标记和相应数据。 |
+| `inspect` | 按订单号取得受信订单信息，核对真实用户、收款目标、项目、金额（整数分）和最终状态。不能把请求值直接回填，不能仅凭返回文字、余额变化或 HTTP 状态码判断到账。 |
 
-只有手动从指定分支运行的测试打包步骤会接收这两个配置项。普通推送、PR、正式构建和手环构建不会读取它们。两项都不设置会生成关闭线上缴费的测试包，只填一项或格式无效会中止构建。GitHub 上的 Secret 不会被回显为打包输出。
+账户比对值采用 `CampusRuntime.feeKey` 的同一规则，基于通过认证的学号去除首尾空白后的 UTF-8 数据调用 `UUID.nameUUIDFromBytes`。这个值仅用于比对。电费目标为实际电表编号，校园网目标 `current` 指当前会话对应的账户，洗浴目标为本人选定的手机号。禁止仅凭客户端输入确定付款人。服务方还须按用户和订单做幂等控制，确保重复消息不能再次扣款。
 
-## 本机验证
+## 构建直付包
 
-通过本机凭据管理工具给当前进程注入同名环境变量。不要把密钥写入 Gradle 属性、命令行参数、脚本、聊天记录或 Git 文件。普通 `assembleHuixinTest` 不会读取密钥，需要带授权时使用以下脚本。
+**本机**使用 `HUIXIN_DIRECT_SDK` 指向经审核的组件文件，`HUIXIN_DIRECT_SDK_SHA256` 填入来自可信发布渠道的独立 SHA-256 摘要。在未设置旧网关变量的终端运行以下命令。
 
 ```powershell
 python scripts/check_huixin_build.py
-python scripts/build_huixin_test.py --require-gateway
+python scripts/build_huixin_test.py --require-direct
 ```
 
-未配置网关时去掉 `--require-gateway`，需要离线使用缓存时加 `--offline`。生成的 APK 位于 `app/build/outputs/apk/huixinTest/app-huixinTest.apk`。签名为 Android 调试证书，包名为 `dev.codex.hfutcampus.huixintest`，关闭调试功能。打包脚本从传给 Gradle 的环境中移除密钥，检查最终 APK 内授权文件是否一致，并扫描原密钥和常见编码形式。打包失败时不要使用之前的输出文件。
+组件最大 64 MiB。缺少组件、校验值不符、服务声明缺失、混用网关参数或 APK 内发现旧授权都会中止打包。输出位于 `app/build/outputs/apk/huixinTest/app-huixinTest.apk`，同目录有 SHA-256 校验文件。失败后不要使用以前的 APK。
 
-启动页「离线试用缴费」只读写独立的样例密码。首次演练输入金额后，预填的虚构密码不可编辑。点击「保存并继续」仅保存样例，再次核对金额并确认才执行本机测试。可重启验证密码读取，可单独清除样例密码。
+**GitHub Actions** 仅适用于获准公开分发且不含任何长期密钥的组件。进入 [Settings → Environments](https://github.com/hfut-payment/hfut-payment/settings/environments)，把 `huixin-test` 允许部署的分支限定为 `test/huixin-2.0.30`，审核提交及组件后在 Environment variables 配置以下项目。
 
-## 网关接线
+| 名称 | 内容 |
+| --- | --- |
+| `HUIXIN_DIRECT_SDK_URL` | 公开 GitHub Release 中已审核的 JAR 或 AAR 下载地址，不带查询串和凭据 |
+| `HUIXIN_DIRECT_SDK_SHA256` | 独立核实的 64 位十六进制文件摘要 |
+| `HUIXIN_TEST_MODE` | 选填。留空或填 `direct` 使用直付 |
+
+进入 [Android release](https://github.com/hfut-payment/hfut-payment/actions/workflows/release.yml) 手动运行，选择 `test/huixin-2.0.30`，不要勾选 `signed_candidate`。产物 `payfor-huixin-direct` 保留一天。打包不会创建正式标签或 Release。测试包使用 Android 调试证书，关闭调试功能。不同构建机的证书可能不同，若服务方绑定证书，须确认当前测试证书已获准。不能分发的组件只在获准的本机环境构建。
+
+## 联调与验收
+
+1. 安装后先核对直付组件的开通状态和服务域名。未开通时不允许输入支付密码。启动页显示组件就绪也不能证明该账户已经扣款成功。
+2. 使用服务方批准的测试账号进入费用详情，选定常规电费、空调电费、校园网或洗浴。首次保存六位密码只写入本机加密存储，仍须核对目标和金额，逐笔点击确认。换账户或换服务后旧密码不会复用。
+3. 首次下单后和扣款前分别核实订单。结果不确定时核对学校账单和实际到账情况，不自动重提。验证换用户、变更金额、收款方变化、断网、重复点击、撤销授权和支付拒绝。
+4. 旧版部分登录与查询接口仍使用 HTTP。联调须使用获准的隔离环境。未完成真实扣款与到账验证前，不合入主分支、不发正式包。
+
+## 兼容 beta.2
+
+手动指定 `HUIXIN_TEST_MODE=gateway` 才会在 Actions 选择此前的测试网关。该模式需要 `HUIXIN_PAYMENT_KEY` 和 `HUIXIN_PAYMENT_URL`。前者只签发 8 小时的网关测试授权。两个变量都不参与直付构建。仅运行普通无配置的本机 `assembleHuixinTest` 或无参数构建脚本可测试离线样例。
+
+### 旧版网关协议
 
 本节描述 payfor工大 测试客户端与授权网关之间的协议。服务端可复用 [huixin_grant.py](../../scripts/huixin_grant.py) 和 [huixin_gateway.py](../../scripts/huixin_gateway.py)。客户端不会选择外部插件或用户输入的支付地址。
 
@@ -55,9 +74,3 @@ python scripts/build_huixin_test.py --require-gateway
 | `settle` | 五项核准数据、`orderid`、`keyboardId`、`mappedPassword` | 核实服务商最终回执后返回五项核准数据、`orderid`、`paid=true` 和 `state=SETTLED` |
 
 `account` 是客户端账户关联标识，不能作为身份凭据。服务必须用会话确定实际付款账户，核准目标和金额，并按用户、订单和请求号防止重复执行。电费、校园网、洗浴分别对应 414、417、445。键盘映射值属于敏感支付验证信息，不能保留。仅受理、超时或无法确定结果时，保留待核对状态，不自动重新提交。测试网关不接受自动充值。
-
-## 上线前验收
-
-使用校方许可的联调账户分别验证常规电费、空调电费、校园网及洗浴。检查收款对象、金额单位、支付拒绝、取消、重试拦截、断网、切换账户和实际到账。保存的密码由 Android Keystore 保护，只用于当前账户及服务地址。更换地址后需重新保存，退出登录清除本机保存的登录密码和支付密码。
-
-部分校园登录和查询仍使用明文 HTTP。线上验证之前只用本机演练或批准的隔离环境。以校方账单为准，直连缴费验证前不向主分支或正式版发布。
