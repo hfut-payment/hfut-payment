@@ -25,12 +25,15 @@ internal class HuiXinPaymentChannel(private val client: AuthorizedClient) : Camp
         fun keyboard(session: String, order: String, service: CommunityBudget.Service): JSONObject
         fun readyToSettle(session: String, order: String, approval: CommunityBudget.Approval): Boolean = true
 
-        // Only a final, provider-verified result is a settlement. A request acknowledgement is not sufficient.
+        // Only a final, provider-verified result may be PAID. A pre-debit still requires review.
         fun settle(session: String, order: String, approval: CommunityBudget.Approval,
                    keyboardId: String, mappedPassword: String): Settlement?
     }
 
-    class Settlement(val order: String, val approval: CommunityBudget.Approval, val paid: Boolean)
+    class Settlement(val order: String, val approval: CommunityBudget.Approval, val result: CampusRecharge.Confirmation) {
+        constructor(order: String, approval: CommunityBudget.Approval, paid: Boolean) :
+            this(order, approval, if (paid) CampusRecharge.Confirmation.PAID else CampusRecharge.Confirmation.UNKNOWN)
+    }
 
     override val supportsAutomatic get() = client.supportsAutomatic
     val passwordScope get() = client.passwordScope
@@ -59,8 +62,8 @@ internal class HuiXinPaymentChannel(private val client: AuthorizedClient) : Camp
     override fun confirm(session: String, order: String, approval: CommunityBudget.Approval,
                          keyboardId: String, mappedPassword: String): CampusRecharge.Confirmation {
         val settlement = client.settle(session, order, approval, keyboardId, mappedPassword)
-        return if (settlement != null && settlement.paid && settlement.order == order && settlement.approval == approval)
-            CampusRecharge.Confirmation.PAID else CampusRecharge.Confirmation.UNKNOWN
+        return settlement?.takeIf { it.order == order && it.approval == approval }?.result
+            ?: CampusRecharge.Confirmation.UNKNOWN
     }
 
     private fun JSONObject.acceptedData(): JSONObject? =

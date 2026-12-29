@@ -46,12 +46,17 @@ internal object CampusBills {
                 return "$sign¥${number.abs().toPlainString()}"
             }
         val credit: Boolean get() = (amountCents ?: 0) > 0 && isIncome(type, title)
+        val predebit: Boolean get() = (type == "预扣" || type == "预扣款") &&
+            amountCents != null && amountCents != 0L && REVERSAL_MARKERS.none(title::contains)
     }
 
-    enum class Review { ABSENT, MULTIPLE, CHECK_DIRECTION, CHECK_AMOUNT, SAME_DEBIT }
+    enum class Review { ABSENT, MULTIPLE, CHECK_DIRECTION, CHECK_AMOUNT, PREDEBIT, SAME_DEBIT }
 
     data class Page(val current: Int, val rows: List<Bill>, val total: Long, val size: Int = PAGE_SIZE) {
         val hasNext get() = rows.isNotEmpty() && current < MAX_PAGE && current.toLong() * size < total
+
+        fun singlePredebit(bill: Bill) = bill.predebit && bill.order.isNotEmpty() &&
+            rows.singleOrNull { it.order == bill.order } == bill
 
         /** A page of card transactions cannot attest to delivery or exclude a later reversal. */
         fun compare(pending: CommunityBudget.Pending): Review {
@@ -61,10 +66,15 @@ internal object CampusBills {
             if (same.size != 1) return Review.MULTIPLE
             val row = same.single()
             // Do not infer direction from user-visible free text or an unsigned amount.
-            if (row.type.isEmpty() || !isExpense(row.type, "") || row.amountCents == null || row.amountCents >= 0 ||
-                REVERSAL_MARKERS.any(row.title::contains))
+            val amount = row.amountCents ?: return Review.CHECK_DIRECTION
+            if (REVERSAL_MARKERS.any(row.title::contains)) return Review.CHECK_DIRECTION
+            val expected = pending.cents.toLong()
+            if (row.predebit) {
+                return if (amount == expected || amount == -expected) Review.PREDEBIT else Review.CHECK_AMOUNT
+            }
+            if (row.type.isEmpty() || !isExpense(row.type, "") || amount >= 0 || "预扣" in row.title)
                 return Review.CHECK_DIRECTION
-            return if (row.amountCents == -pending.cents.toLong()) Review.SAME_DEBIT else Review.CHECK_AMOUNT
+            return if (amount == -expected) Review.SAME_DEBIT else Review.CHECK_AMOUNT
         }
     }
 
@@ -104,7 +114,7 @@ internal object CampusBills {
         return references.distinct().singleOrNull().orEmpty()
     }
 
-    private val REVERSAL_MARKERS = listOf("退款", "退费", "退回", "撤销", "冲正", "冲销")
+    private val REVERSAL_MARKERS = listOf("退款", "退费", "退回", "撤销", "冲正", "冲销", "取消", "失败", "未扣", "未预扣")
     private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
     private val CONTROL = Regex("[\\p{Cc}]+")
     private fun isIncome(type: String, description: String): Boolean =

@@ -40,9 +40,8 @@ internal class HuiXinDirect private constructor(
     private fun submit(session: String, form: Map<String, String>): JSONObject {
         authorized(session)
         val response = sdk.pay(session, Collections.unmodifiableMap(form))
-        if (!active() || response.opt("success") != true || !CampusApi.successfulResponse(response))
-            return rejected()
-        return response
+        // Each step validates its own response. Only the last one can be a message-only pre-debit.
+        return if (active()) response else rejected()
     }
 
     override fun order(session: String, approval: Approval, destination: JSONObject): JSONObject {
@@ -72,9 +71,13 @@ internal class HuiXinDirect private constructor(
     override fun settle(session: String, order: String, approval: Approval, keyboardId: String,
                         mappedPassword: String): HuiXinPaymentChannel.Settlement? {
         val form = HuiXinDirectForms.confirmation(order, approval.service, keyboardId, mappedPassword)
-        if (!HuiXinDirectForms.acknowledged(submit(session, form), order, approval.service)) return null
-        return if (verified(session, order, approval, State.SETTLED))
-            HuiXinPaymentChannel.Settlement(order, approval, true) else null
+        return when (HuiXinDirectForms.classify(submit(session, form), order, approval)) {
+            HuiXinDirectForms.Reply.PREDEBIT ->
+                HuiXinPaymentChannel.Settlement(order, approval, CampusRecharge.Confirmation.ACCEPTED)
+            HuiXinDirectForms.Reply.CHECK_RECEIPT -> if (verified(session, order, approval, State.SETTLED))
+                HuiXinPaymentChannel.Settlement(order, approval, true) else null
+            HuiXinDirectForms.Reply.UNCERTAIN -> null
+        }
     }
 
     private fun accepted(data: JSONObject) = JSONObject().put("success", true).put("data", data)

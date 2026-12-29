@@ -119,7 +119,10 @@ internal class CampusBillPage(
                 message("请重新打开账单", "校园卡登录状态已变化。")
             } else result.fold(::render) { failure ->
                 val reason = (failure as? CampusApi.Failure)?.message ?: "请稍后重试。"
-                message("暂时无法查看账单", reason) { load(page) }
+                val hint = pending?.let {
+                    "${it.label} · ¥${it.amount}\n订单号 ${it.order}\n$reason\n请稍后刷新账单，勿重复提交缴费。"
+                } ?: reason
+                message("暂时无法查看账单", hint, if (pending == null) "重试" else "刷新账单") { load(page) }
             }
         }
     }
@@ -148,7 +151,7 @@ internal class CampusBillPage(
                 if (index > 0) group.addView(View(activity).apply {
                     setBackgroundColor(CampusUi.BG)
                 }, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(10); marginEnd = dp(10) })
-                group.addView(billRow(bill))
+                group.addView(billRow(bill, pending == null && page.singlePredebit(bill)))
             }
         }
         if (page.current > 1 || page.rows.isNotEmpty() && page.hasNext) {
@@ -170,26 +173,33 @@ internal class CampusBillPage(
     }
 
     private fun review(page: CampusBills.Page, order: CommunityBudget.Pending) {
-        val hint = when (page.compare(order)) {
+        val match = page.compare(order)
+        val hint = when (match) {
             CampusBills.Review.ABSENT -> "本页未找到相同订单号。流水可能延迟或未提供订单号，请勿重复付款。"
             CampusBills.Review.MULTIPLE -> "本页有多条同号流水，请逐条核对扣款与退款。"
             CampusBills.Review.CHECK_DIRECTION -> "找到同号流水，尚不能确认支出。请核对交易类型、金额和退款情况。"
-            CampusBills.Review.CHECK_AMOUNT -> "同号支出金额与订单不符，请核对明细。"
+            CampusBills.Review.CHECK_AMOUNT -> "同号流水金额与订单不符，请核对明细。"
+            CampusBills.Review.PREDEBIT -> "本页有同号、同金额的预扣记录。实际扣款和到账仍需核对，请勿重复提交。"
             CampusBills.Review.SAME_DEBIT -> "本页有一笔订单号和金额相符的支出。请再核实是否退款和实际到账情况。"
         }
         val box = card(content, 0, CampusUi.TINT)
-        add(box, text("待核对  ¥${order.amount}", 16, CampusUi.PRIMARY).also(CampusUi::medium), 0)
+        val label = when (match) {
+            CampusBills.Review.PREDEBIT -> "已受理"
+            CampusBills.Review.MULTIPLE, CampusBills.Review.CHECK_AMOUNT, CampusBills.Review.CHECK_DIRECTION -> "结果待核对"
+            else -> order.label
+        }
+        add(box, text("$label  ¥${order.amount}", 16, CampusUi.PRIMARY).also(CampusUi::medium), 0)
         add(box, text("订单号 ${order.order}", 13, CampusUi.INK), 6)
         add(box, text(hint, 14, CampusUi.INK), 10)
         add(box, text("仅在本机比对当前页，不会更改订单状态。", 12, CampusUi.MUTED), 8)
     }
 
-    private fun billRow(bill: CampusBills.Bill): View {
+    private fun billRow(bill: CampusBills.Bill, predebit: Boolean): View {
         val row = CampusUi.row(activity).apply {
             setPadding(dp(10), dp(12), dp(10), dp(12))
             background = CampusUi.ripple(activity, CampusUi.WHITE, 14f)
             isFocusable = true
-            setOnClickListener { if (accountIsCurrent()) detail(bill) }
+            setOnClickListener { if (accountIsCurrent()) detail(bill, predebit) }
         }
         val icon = CampusUi.icon(activity, "receipt", CampusUi.PRIMARY).apply {
             setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -201,7 +211,8 @@ internal class CampusBillPage(
             labels.addView(text("同一订单号", 12, CampusUi.PRIMARY).also(CampusUi::medium))
         }
         labels.addView(text(bill.title, 15, CampusUi.INK).also(CampusUi::medium))
-        val subtitle = listOf(bill.clock, bill.type).filter(String::isNotEmpty).joinToString(" · ")
+        val subtitle = listOfNotNull(bill.clock, bill.type, "已受理".takeIf { predebit })
+            .filter(String::isNotEmpty).joinToString(" · ")
         if (subtitle.isNotEmpty()) add(labels, text(subtitle, 12, CampusUi.MUTED), 4)
         row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply {
             marginStart = dp(10)
@@ -221,8 +232,9 @@ internal class CampusBillPage(
         return row
     }
 
-    private fun detail(bill: CampusBills.Bill) {
+    private fun detail(bill: CampusBills.Bill, predebit: Boolean) {
         val sheet = activity.sheet("交易详情", bill.title)
+        if (predebit) sheet.paragraph("预扣已受理。请再核对后续扣款和缴费项目到账情况，勿重复付款。", CampusUi.MUTED)
         val box = card(sheet.body, 0, CampusUi.BG)
         listOf(
             "交易金额" to bill.amount,

@@ -1,12 +1,26 @@
 # 应用内直付测试
 
-`2.0.30-beta.6` 仅在 `test/huixin-2.0.30` 更新。**目前没有适用于 payfor 工大的慧新易校签名凭据和已验证的扣款通道。** 填写密钥或授权编号不能单独开通支付。不要把长期支付密钥写进 APK、构建变量或仓库。Android 官方说明了[随包分发密钥的风险](https://developer.android.com/privacy-and-security/risks/hardcoded-cryptographic-secrets)。
+`2.0.30-beta.7` 仅在 `test/huixin-2.0.30` 更新。**当前测试版未开通真实缴费。** 填写密钥或授权编号不能单独开通支付。不要把长期支付密钥写进 APK、构建变量或仓库。Android 官方说明了[随包分发密钥的风险](https://developer.android.com/privacy-and-security/risks/hardcoded-cryptographic-secrets)。
 
-本版已移除 beta.5 的自建票据协议和服务端依赖。旧的 `approval` 模式和 `HUIXIN_APPROVAL_PROFILE` 会导致构建停止，避免装错测试包。
+## 预扣和账单核对
+
+[宣城校区校园卡服务说明](https://xc.hfut.edu.cn/2027/list.htm)指出，预扣服务可能在下次贴卡时才扣除卡上金额。参考项目的[缴费响应示例](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c77856b4ca768348a4cb2a8522e18d2190c62f37/docs/HfutApi.md#L1178-L1185)只列出了消息字段，未列出完整的状态码和消息集合。以下是客户端的保守显示规则，尚未经校方实单验证。
+
+| 确认提交后的结果 | 应用提示 | 后续处理 |
+| --- | --- | --- |
+| 收到明确的预扣消息，例如「已预扣」「预扣成功」，无冲突信息 | 已受理 | 保留订单，核对后续扣款和项目到账 |
+| 超时、仅有笼统的成功文字、订单或金额冲突、返回值无法识别 | 结果待核对 | 保留订单，提示核对账单 |
+| 已取得独立的最终支付凭证，订单、账户、项目、收款目标和金额全部匹配 | 充值成功 | 刷新余额 |
+
+「核对账单」打开对应订单的校园卡流水。重新启动后可从「设置 → 充值设置 → 待核对订单」继续。前两种状态均阻止同一账户再次提交。只有人工核对后才解除限制，金额仍计入原有的 24 小时额度。旧版本的未决记录继续按「结果待核对」处理。
+
+普通账单页也会标注本页有唯一订单号、金额有效且交易类型明确为预扣的流水。若同页有多条同号记录或明细提示退款、撤销等情况，需人工核实。查看账单不会改变订单状态。
+
+从 beta.6 起已移除旧的自建票据协议。旧的 `approval` 模式和 `HUIXIN_APPROVAL_PROFILE` 会导致构建停止，避免装错测试包。
 
 ## 无 SDK 核对三步缴费流程
 
-[表单与响应处理](../../app/src/huixinTest/kotlin/dev/codex/hfutcampus/HuiXinDirectForms.kt)供离线样例和已有直付组件共同使用。按聚在工大的[缴费调用](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/app/src/main/java/com/hfut/schedule/logic/network/repo/HuiXinRepository.kt#L132-L219)核对订单、支付键盘和付款确认。测试仅使用合成数据，不带其他应用的凭据。检查覆盖以下情况。
+[表单与响应处理](../../app/src/huixinTest/kotlin/dev/codex/hfutcampus/HuiXinDirectForms.kt)供离线样例和已有直付组件共同使用。按聚在工大的[缴费调用](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c77856b4ca768348a4cb2a8522e18d2190c62f37/app/src/main/java/com/hfut/schedule/logic/network/repo/HuiXinRepository.kt#L132-L219)核对订单、支付键盘和付款确认。测试仅使用合成数据，不带其他应用的凭据。检查覆盖以下情况。
 
 - 下单需明确成功并返回订单号。出现矛盾的订单号、缴费项目或错误状态时停止。
 - 支付键盘仅接受一组有效映射。校验订单归属，检查有无缺失、重复数字及异常标识。
@@ -22,7 +36,7 @@ python scripts/build_huixin_test.py --checks-only
 
 **GitHub 构建**可在 [huixin-test 环境](https://github.com/hfut-payment/hfut-payment/settings/environments)中将 `HUIXIN_TEST_MODE` 设为 `checks`，清空旧票据配置、组件地址、摘要、授权编号和网关地址。在 [Android release](https://github.com/hfut-payment/hfut-payment/actions/workflows/release.yml) 选择测试分支，不勾选 `signed_candidate`，下载 `payfor-huixin-checks`。此任务不会读取支付密钥。构建直付组件失败时不会改发演练包。
 
-参考项目的[默认校园服务地址](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/network-api/src/main/java/com/hfut/schedule/network/api/model/Constant.kt#L48)使用明文 HTTP。接入无 SDK 实付前，请向服务方确认适用于测试包的 HTTPS 服务地址、移动端签名材料的使用和分发范围、脱敏签名样例、确认与退款的判据。若提供的是允许公开的移动端参数，请与长期签名密钥区分。无需在工单或聊天中提供真实凭据。
+参考项目的[默认校园服务地址](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c77856b4ca768348a4cb2a8522e18d2190c62f37/network-api/src/main/java/com/hfut/schedule/network/api/model/Constant.kt#L48)使用明文 HTTP。接入无 SDK 实付前，请向服务方确认适用于测试包的 HTTPS 服务地址、移动端签名材料的使用和分发范围、脱敏签名样例、确认与退款的判据。若提供的是允许公开的移动端参数，请与长期签名密钥区分。无需在工单或聊天中提供真实凭据。
 
 ## 使用已有组件打包
 

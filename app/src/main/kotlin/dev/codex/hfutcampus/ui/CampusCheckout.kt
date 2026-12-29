@@ -124,7 +124,7 @@ internal class CampusCheckout(
         name: String, account: String, target: CampusRecharge.Target,
         hasPassword: () -> Boolean, save: (String) -> Unit,
         prepare: (Approval) -> CampusRecharge.ManualPayment,
-        refresh: () -> Unit, pending: () -> Boolean, review: () -> Unit
+        refresh: () -> Unit, pending: () -> Boolean, review: (String?) -> Unit
     ) {
         fun amount(value: String) {
             payment?.cancel()
@@ -173,7 +173,7 @@ internal class CampusCheckout(
                             CampusRecharge.Receipt("缴费服务未接受本次授权。请检查有效期或重新登录。")
                         } catch (_: Exception) {
                             if (runCatching(pending).getOrDefault(true))
-                                CampusRecharge.Receipt(CampusRecharge.PENDING, unknown = true)
+                                CampusRecharge.Receipt(CampusRecharge.PENDING, CampusRecharge.Confirmation.UNKNOWN)
                             else CampusRecharge.Receipt("未能完成充值，请核对账户、余额和支付密码。")
                         }
                         activity.runOnUiThread {
@@ -184,17 +184,23 @@ internal class CampusCheckout(
                                 sample && receipt.unknown -> "结果待核对"
                                 sample -> "流程未完成"
                                 receipt.paid -> "充值成功"
-                                receipt.unknown -> "充值待确认"
+                                receipt.accepted -> "已受理"
+                                receipt.unknown -> "结果待核对"
                                 else -> "充值未完成"
                             }, when {
                                 sample && receipt.unknown -> "${approval.destination} · ¥${approval.amount}。样例只收到受理消息。实际缴费遇到这种情况，请先核对账单，避免重复付款。本次没有联网、保存订单或扣款。"
                                 sample -> "请重新进行离线演练。没有创建真实订单或扣款。"
                                 receipt.paid -> "学校已确认这笔充值。余额可能需要一会儿才会更新。"
+                                receipt.needsReview -> "${approval.destination} · ¥${approval.amount}\n${receipt.status}"
                                 else -> receipt.status
                             })
                             page.setWarning(if (sample) !receipt.unknown else !receipt.paid)
                             if (!sample) receipt.orderId?.let { page.paragraph("订单号 $it", CampusUi.MUTED) }
-                            if (!sample && receipt.unknown) page.action("核对订单", false, false) { page.dismiss(); review() }
+                            if (!sample && receipt.needsReview) page.action("核对账单", false, false) {
+                                val canReview = valid()
+                                page.dismiss()
+                                if (canReview) review(receipt.orderId)
+                            }
                             page.action("完成", true, false) { page.dismiss() }
                         }
                     }, "campus-recharge").start()

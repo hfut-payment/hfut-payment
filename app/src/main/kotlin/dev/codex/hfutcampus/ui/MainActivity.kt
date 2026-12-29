@@ -1309,8 +1309,11 @@ class MainActivity : Activity() {
     internal fun showRecharge(entry: String, title: String, configure: () -> Unit) {
         val account = runtime.feeProfileKey()
         if (!runtime.isConfigured || account.isBlank()) return
-        if (CommunityBudget.pending(this, account)) {
-            val pending = sheet("有一笔充值待核对", "请先查看校园卡账单，确认上笔充值是否扣款，再决定是否继续。")
+        val unresolved = CommunityBudget.awaitingReview(this, account)
+        if (unresolved.isNotEmpty()) {
+            val accepted = unresolved.singleOrNull()?.accepted == true
+            val pending = if (accepted) sheet("上笔缴费已受理", CampusRecharge.ACCEPTED)
+                else sheet("有充值结果待核对", CampusRecharge.PENDING)
             pending.action("核对订单", true, false, Runnable { pending.dismiss(); rechargeSettings(null) })
             pending.show()
             return
@@ -1369,7 +1372,13 @@ class MainActivity : Activity() {
             prepare = { approval -> recharge.prepareManual(entry, approval, revision) },
             refresh = { fees.refresh(true) },
             pending = { CommunityBudget.pending(applicationContext, account) },
-            review = { rechargeSettings(null) })
+            review = { orderId ->
+                if (current()) {
+                    val order = CommunityBudget.awaitingReview(this, account).singleOrNull { it.order == orderId }
+                    if (order != null) CampusBillPage(this, runtime, navigation, order).open(null)
+                    else rechargeSettings(null)
+                }
+            })
     }
 
     private fun rechargeSettings(source: View?) {
@@ -1433,7 +1442,9 @@ class MainActivity : Activity() {
                 val history = section(contents, "待核对订单")
                 val time = java.time.Instant.ofEpochMilli(pending.time).atOffset(java.time.ZoneOffset.ofHours(8))
                     .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-                reviewLine(history, "¥${pending.amount} · $time", "订单号 ${pending.order}\n${CampusRecharge.PENDING}", warning = true)
+                val explanation = if (pending.accepted) CampusRecharge.ACCEPTED else CampusRecharge.PENDING
+                reviewLine(history, "${pending.label} · ¥${pending.amount} · $time",
+                    "订单号 ${pending.order}\n$explanation", warning = true)
                 fun currentOrder() = runtime.isConfigured && revision == runtime.configurationRevision() &&
                     account == runtime.feeProfileKey() && pending in CommunityBudget.awaitingReview(this, account)
                 settingRow(history, "receipt", "在账单中核对", "在本机比对订单号、金额和支出方向", false,

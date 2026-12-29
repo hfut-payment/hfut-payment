@@ -212,8 +212,8 @@ internal object HuiXinLocalChecks {
             check(fields["orderid"] == order && fields["uuid"] == "demo-key" && fields["password"] == "348290")
             calls += "settle"
             if (result == "timeout") throw java.net.SocketTimeoutException()
-            val reply = JSONObject().put("success", true).put("msg", "演练回执")
-            check(HuiXinDirectForms.acknowledged(reply, order, approval.service))
+            val reply = JSONObject().put("success", true).put("msg", "操作成功")
+            check(HuiXinDirectForms.classify(reply, order, approval) == HuiXinDirectForms.Reply.CHECK_RECEIPT)
             acknowledged = true
             if (result == "unknown") return null
             val settled = when (result) {

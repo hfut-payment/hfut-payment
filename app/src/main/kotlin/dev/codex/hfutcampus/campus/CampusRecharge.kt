@@ -14,10 +14,15 @@ internal class CampusRecharge(private val app: Context) {
         fun json(): JSONObject = JSONObject().put("kind", service.key).put("id", id)
     }
 
-    data class Receipt(val status: String, val paid: Boolean = false, val unknown: Boolean = false,
-                       val orderId: String? = null) {
+    data class Receipt(val status: String, val confirmation: Confirmation? = null, val orderId: String? = null) {
+        val paid get() = confirmation == Confirmation.PAID
+        val accepted get() = confirmation == Confirmation.ACCEPTED
+        val unknown get() = confirmation == Confirmation.UNKNOWN
+        val needsReview get() = accepted || unknown
+
+        // Older plugins only know paid/unknown. Neither non-final outcome permits a retry.
         fun json(): JSONObject = JSONObject().put("status", status).put("paid", paid)
-            .put("unknown", unknown).put("orderId", orderId)
+            .put("unknown", needsReview).put("orderId", orderId)
     }
 
     internal data class Card(val actual: Long, val pending: Long?) {
@@ -37,7 +42,7 @@ internal class CampusRecharge(private val app: Context) {
     }
 
     internal data class Keyboard(val id: String, val digits: String)
-    internal enum class Confirmation { PAID, UNKNOWN }
+    internal enum class Confirmation { PAID, ACCEPTED, UNKNOWN }
 
     private val runtime = CampusRuntime.get(app)
     private val secrets = CommunityStore(app, PROVIDER, PROVIDER_SIGNER)
@@ -173,7 +178,11 @@ internal class CampusRecharge(private val app: Context) {
             CommunityBudget.reserve(app, approval, order)
             try {
                 val result = confirm(commitSession)
-                if (result == Confirmation.PAID) CommunityBudget.acknowledge(app, account, order)
+                when (result) {
+                    Confirmation.PAID -> CommunityBudget.acknowledge(app, account, order)
+                    Confirmation.ACCEPTED -> CommunityBudget.recordAccepted(app, account, order)
+                    Confirmation.UNKNOWN -> Unit // Keep the reservation written before transmission.
+                }
                 result
             } catch (_: Exception) {
                 Confirmation.UNKNOWN
@@ -259,8 +268,12 @@ internal class CampusRecharge(private val app: Context) {
                     Confirmation.UNKNOWN
                 }
             }
-            return if (result == Confirmation.PAID) Receipt("", paid = true, orderId = order)
-            else Receipt(PENDING, unknown = true, orderId = order)
+            val message = when (result) {
+                Confirmation.PAID -> ""
+                Confirmation.ACCEPTED -> ACCEPTED
+                Confirmation.UNKNOWN -> PENDING
+            }
+            return Receipt(message, result, order)
         }
 
         private fun JSONObject.body(): JSONObject? = optJSONObject("body")
@@ -283,7 +296,8 @@ internal class CampusRecharge(private val app: Context) {
 
         const val AUTOMATIC_UNAVAILABLE = "自动充值暂未开放。"
         const val PAYMENT_UNAVAILABLE = "应用内缴费暂不可用，请前往慧新易校缴费。"
-        const val PENDING = "充值结果未确认，请核对账单状态"
+        const val ACCEPTED = "已受理预扣，尚未确认实际扣款和到账。请核对校园卡账单和缴费项目余额，勿重复提交。"
+        const val PENDING = "暂时无法确认是否已扣款。请核对校园卡账单和缴费项目余额，勿重复提交。"
         private const val PASSWORD = "payment-password"
         private val PIN = Regex("[0-9]{6}")
         private val DIGITS = "0123456789".toSet()

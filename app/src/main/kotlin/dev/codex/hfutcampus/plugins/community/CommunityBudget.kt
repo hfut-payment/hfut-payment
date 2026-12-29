@@ -15,8 +15,9 @@ internal object CommunityBudget {
     private val submissions = mutableMapOf<String, String>()
     private val orderId = Regex("[A-Za-z0-9_-]{1,100}")
 
-    data class Pending(val order: String, val cents: Int, val time: Long) {
+    data class Pending(val order: String, val cents: Int, val time: Long, val accepted: Boolean = false) {
         val amount: String get() = BigDecimal.valueOf(cents.toLong(), 2).toPlainString()
+        val label: String get() = if (accepted) "已受理" else "结果待核对"
     }
 
     class LimitReached : IllegalArgumentException("最近 24 小时累计充值不能超过 $MAX_LABEL")
@@ -114,20 +115,38 @@ internal object CommunityBudget {
     private fun entries(context: Context, account: String) =
         JSONArray(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(account, "[]"))
 
+    private fun JSONObject.pendingOrder() =
+        Pending(getString("order"), getInt("cents"), getLong("time"), opt("accepted") == true)
+
     internal fun unresolved(entries: JSONArray): List<Pending> =
         (0 until entries.length()).map { entries.getJSONObject(it) }.filter { it.optBoolean("unknown") }
-            .map { Pending(it.getString("order"), it.getInt("cents"), it.getLong("time")) }
+            .map { it.pendingOrder() }
 
     @Synchronized
     fun awaitingReview(context: Context, account: String): List<Pending> = unresolved(entries(context, account))
 
-    // A stale confirmation dialog must never clear a later order, even on the same account.
+    private fun reservation(entries: JSONArray, order: String): JSONObject =
+        (0 until entries.length()).map { entries.getJSONObject(it) }.singleOrNull {
+            it.optBoolean("unknown") && it.getString("order") == order
+        } ?: error("订单状态已变化，请重新核对")
+
+    // Keep the existing 'unknown' lock, including for clients that predate the accepted marker.
+    internal fun markAccepted(entries: JSONArray, order: String) {
+        reservation(entries, order).put("accepted", true)
+    }
+
+    @Synchronized
+    fun recordAccepted(context: Context, account: String, order: String) {
+        require(submissions[account] == order)
+        val entries = entries(context, account)
+        markAccepted(entries, order)
+        save(context, account, entries)
+    }
+
+    // A dialog opened before the pre-debit reply arrived must not clear the updated order.
     internal fun markReviewed(entries: JSONArray, expected: Pending) {
-        require(unresolved(entries).count { it == expected } == 1) { "订单状态已变化，请重新核对" }
-        val item = (0 until entries.length()).map { entries.getJSONObject(it) }.single {
-            it.optBoolean("unknown") && it.getString("order") == expected.order &&
-                it.getInt("cents") == expected.cents && it.getLong("time") == expected.time
-        }
+        val item = reservation(entries, expected.order)
+        require(item.pendingOrder() == expected) { "订单状态已变化，请重新核对" }
         item.put("unknown", false)
     }
 
@@ -143,7 +162,7 @@ internal object CommunityBudget {
     fun acknowledge(context: Context, account: String, order: String) {
         require(submissions[account] == order)
         val entries = entries(context, account)
-        markReviewed(entries, unresolved(entries).single { it.order == order })
+        reservation(entries, order).put("unknown", false)
         save(context, account, entries)
     }
 
