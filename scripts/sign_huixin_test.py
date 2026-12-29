@@ -9,9 +9,8 @@ import sys
 import tempfile
 import zipfile
 
-from build_huixin_test import APK, AUTH_ASSET, DESCRIPTOR, ROOT, version_code
+from build_huixin_test import APK, AUTH_ASSET, DESCRIPTOR, RETIRED, RETIRED_ASSET, ROOT, SECRET, version_code
 from huixin_grant import APP, ASSET
-from huixin_approval import ASSET as PROFILE_ASSET, KEY as SERVER_KEY
 
 STORE = "HUIXIN_TEST_APK_P12_B64"
 PASSWORD = "HUIXIN_TEST_APK_PASSWORD"
@@ -39,7 +38,7 @@ def signing_input(env):
 
 def _run(args, password=None):
     env = os.environ.copy()
-    for name in (STORE, PASSWORD, CERT, SERVER_KEY):
+    for name in (STORE, PASSWORD, CERT, SECRET, *RETIRED):
         env.pop(name, None)
     if password is not None:
         env[PASSWORD] = password
@@ -49,11 +48,10 @@ def _run(args, password=None):
 def _direct_entries(path):
     with zipfile.ZipFile(path) as apk:
         files = apk.namelist()
-        managed = "assets/" + PROFILE_ASSET
-        if (files.count(DESCRIPTOR) + files.count(managed) != 1 or "assets/" + ASSET in files or
-                managed in files and "assets/" + AUTH_ASSET in files):
+        if (files.count(DESCRIPTOR) != 1 or "assets/" + ASSET in files or RETIRED_ASSET in files or
+                files.count("assets/" + AUTH_ASSET) > 1):
             raise ValueError("Expected a verified direct test build.")
-        return {name: apk.read(name) for name in (DESCRIPTOR, "assets/" + AUTH_ASSET, managed) if name in files}
+        return {name: apk.read(name) for name in (DESCRIPTOR, "assets/" + AUTH_ASSET) if name in files}
 
 
 def _checksum(path):

@@ -54,63 +54,29 @@ internal class HuiXinDirect private constructor(
         val recipient = sdk.resolve(session, service.item, approval.room) ?: return rejected()
         if (recipient.account != approval.account || recipient.item != service.item ||
             recipient.target != approval.room || recipient.data.length() == 0) return rejected()
-        val account = JSONObject(recipient.data.toString())
-        account.put("myCustomInfo", service.comment(approval.room))
-        val payload = account.toString()
-        if (payload.toByteArray(Charsets.UTF_8).size > 8192) return rejected()
-        val response = submit(session, mapOf(
-            "feeitemid" to service.item, "flag" to "choose", "paystep" to "0",
-            "tranamt" to approval.amount, "third_party" to payload
-        ))
-        val data = response.optJSONObject("data") ?: return rejected()
-        val id = data.opt("orderid") as? String ?: return rejected()
-        if (!validId(id) || !belongsTo(data, id, service) || !belongsTo(response, id, service) ||
-            !verified(session, id, approval, State.AWAITING_PAYMENT)) return rejected()
+        val form = HuiXinDirectForms.order(approval, recipient.data) ?: return rejected()
+        val id = HuiXinDirectForms.orderId(submit(session, form), service) ?: return rejected()
+        if (!verified(session, id, approval, State.AWAITING_PAYMENT)) return rejected()
         return accepted(JSONObject().put("orderid", id))
     }
 
     override fun keyboard(session: String, order: String, service: Service): JSONObject {
-        require(validId(order))
-        // The keyboard selector is independent of the actual beneficiary's fee project.
-        val result = submit(session, payment(order, service) + ("feeitemid" to "261"))
-        val data = result.optJSONObject("data") ?: return rejected()
-        if (!belongsTo(result, order, service, keyboard = true) ||
-            !belongsTo(data, order, service, keyboard = true)) return rejected()
-        val map = data.optJSONObject("passwordMap")?.takeIf { it.length() == 1 } ?: return rejected()
-        val id = map.keys().next()
-        val digits = map.opt(id) as? String ?: return rejected()
-        if (!validId(id) || digits.length != 10 || digits.toSet() != "0123456789".toSet()) return rejected()
-        return accepted(JSONObject().put("orderid", order).put("passwordMap", JSONObject().put(id, digits)))
+        val result = submit(session, HuiXinDirectForms.keyboard(order, service))
+        val keys = HuiXinDirectForms.keyboardData(result, order, service) ?: return rejected()
+        return accepted(JSONObject().put("orderid", order).put("passwordMap", JSONObject().put(keys.id, keys.digits)))
     }
 
     override fun readyToSettle(session: String, order: String, approval: Approval) =
-        validId(order) && verified(session, order, approval, State.AWAITING_PAYMENT)
+        HuiXinDirectForms.validId(order) && verified(session, order, approval, State.AWAITING_PAYMENT)
 
     override fun settle(session: String, order: String, approval: Approval, keyboardId: String,
                         mappedPassword: String): HuiXinPaymentChannel.Settlement? {
-        require(validId(order) && validId(keyboardId) && Regex("[0-9]{6}").matches(mappedPassword))
-        val reply = submit(session, payment(order, approval.service) + mapOf(
-            "uuid" to keyboardId, "isWX" to "0", "password" to mappedPassword
-        ))
-        if (reply.opt("success") != true || !belongsTo(reply, order, approval.service) ||
-            reply.optJSONObject("data")?.let { !belongsTo(it, order, approval.service) } == true) return null
-        // A text message or HTTP 200 alone is not evidence of settlement.
+        val form = HuiXinDirectForms.confirmation(order, approval.service, keyboardId, mappedPassword)
+        if (!HuiXinDirectForms.acknowledged(submit(session, form), order, approval.service)) return null
         return if (verified(session, order, approval, State.SETTLED))
             HuiXinPaymentChannel.Settlement(order, approval, true) else null
     }
 
-    private fun payment(order: String, service: Service) = mapOf(
-        "orderid" to order, "paytype" to "CARDTSM", "paytypeid" to service.payType, "paystep" to "2"
-    )
-
-    private fun belongsTo(data: JSONObject, order: String, service: Service, keyboard: Boolean = false) =
-        listOf("orderId", "orderid").none { data.has(it) && data.opt(it) != order } &&
-            (!data.has("item") || data.optString("item") == service.item) &&
-            listOf("feeItemId", "feeitemid").none {
-                data.has(it) && data.optString(it) != service.item && !(keyboard && data.optString(it) == "261")
-            }
-
-    private fun validId(id: String) = id.matches(Regex("[A-Za-z0-9_-]{1,100}")) && !id.equals("null", true)
     private fun accepted(data: JSONObject) = JSONObject().put("success", true).put("data", data)
     private fun rejected() = JSONObject().put("success", false)
 

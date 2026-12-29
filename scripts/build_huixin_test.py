@@ -13,7 +13,6 @@ import tempfile
 import zipfile
 
 from huixin_grant import APP, ASSET, issue, verify
-from huixin_approval import PROFILE, KEY as SERVER_KEY, ASSET as PROFILE_ASSET, profile
 
 ROOT = Path(__file__).resolve().parents[1]
 APK = ROOT / "app/build/outputs/apk/huixinTest/app-huixinTest.apk"
@@ -24,11 +23,21 @@ SDK_FILE = "HUIXIN_DIRECT_SDK"
 SDK_HASH = "HUIXIN_DIRECT_SDK_SHA256"
 AUTH_ID = "HUIXIN_DIRECT_AUTH_ID"
 AUTH_DIR = "HFUT_HUIXIN_AUTH_DIR"
-PROFILE_DIR = "HFUT_HUIXIN_APPROVAL_DIR"
 AUTH_ASSET = "huixin-direct-authorization.json"
 SDK_API = "dev.codex.hfutcampus.HuiXinDirectSdk"
 DESCRIPTOR = "META-INF/services/" + SDK_API
 MAX_SDK = 64 * 1024 * 1024
+RETIRED = ("HUIXIN_APPROVAL_PROFILE", "HFUT_HUIXIN_APPROVAL_DIR", "HUIXIN_APPROVAL_KEY")
+RETIRED_ASSET = "assets/huixin-approval.json"
+
+
+def validate_mode(env, checks_only=False):
+    if any(env.get(name) for name in RETIRED):
+        raise ValueError("Remove the retired beta.5 approval configuration before building.")
+    if checks_only and any(env.get(name) for name in (
+            SECRET, URL, SDK_FILE, SDK_HASH, "HUIXIN_DIRECT_SDK_URL", AUTH_ID, GRANT,
+            "HFUT_HUIXIN_DIRECT_FILE", "HFUT_HUIXIN_DIRECT_HASH", AUTH_DIR)):
+        raise ValueError("The form checks build must not include payment configuration.")
 
 
 def _entry(archive, name, limit):
@@ -44,29 +53,6 @@ def _provider(archive):
     if len(names) != 1 or not re.fullmatch(r"(?:[A-Za-z_]\w*\.)+[A-Za-z_]\w*", names[0]):
         raise ValueError("Expected one approved payment SDK provider.")
     return names[0]
-
-
-def configure_approval(env, directory, required=False):
-    """The signer key may only live in the service process, never in the APK or Gradle."""
-    env.pop(PROFILE_DIR, None)
-    if env.pop(SERVER_KEY, ""):
-        raise ValueError("Keep HUIXIN_APPROVAL_KEY on the signing server. Remove it from the build environment.")
-    raw = env.pop(PROFILE, "")
-    if not raw and not required:
-        return None
-    if not raw:
-        raise ValueError("Set the public HUIXIN_APPROVAL_PROFILE for SDK-free direct checkout.")
-    if any(env.get(key) for key in (SECRET, URL, SDK_FILE, SDK_HASH, AUTH_ID)):
-        raise ValueError("Do not mix server approval with a gateway or SDK configuration.")
-    config = profile(raw)
-    if env.get("GITHUB_ACTIONS") == "true" and ".invalid/" in config["campus"]:
-        raise ValueError("Example profiles cannot be distributed.")
-    payload = json.dumps(config, sort_keys=True, separators=(",", ":")).encode("ascii")
-    folder = directory / "public-profile"
-    folder.mkdir()
-    (folder / PROFILE_ASSET).write_bytes(payload)
-    env[PROFILE_DIR] = str(folder.resolve())
-    return payload
 
 
 def configure_direct(env, directory, required=False):
@@ -174,15 +160,10 @@ def configure(env, directory, version, require=False):
     return key, url, asset
 
 
-def check_archive(path, key, url, asset, version, provider=None, authorization=None, approval=None):
+def check_archive(path, key, url, asset, version, provider=None, authorization=None):
     with zipfile.ZipFile(path) as apk:
-        entry = "assets/" + PROFILE_ASSET
-        if approval is not None:
-            if (provider or asset or authorization or
-                    _entry(apk, entry, 1400) != approval):
-                raise ValueError("Unexpected or conflicting direct checkout profile.")
-        elif entry in apk.namelist():
-            raise ValueError("Stale approval profile.")
+        if RETIRED_ASSET in apk.namelist():
+            raise ValueError("Retired beta.5 approval profile in test APK.")
         if provider is not None:
             if asset is not None or _provider(apk) != provider:
                 raise ValueError("Unexpected direct payment SDK registration in APK.")
@@ -210,25 +191,21 @@ def check_archive(path, key, url, asset, version, provider=None, authorization=N
                 raise ValueError("Refusing artifact containing the build secret.")
 
 
-def build(*, offline=False, require=False, direct=False, managed=False):
+def build(*, offline=False, require=False, direct=False, checks_only=False):
     version = version_code()
     with tempfile.TemporaryDirectory(prefix="hfut-huixin-grant-") as tmp:
         env = os.environ.copy()
+        validate_mode(env, checks_only)
         # Optional Android test APK signing is isolated to the post-build signing step.
         for name in ("HUIXIN_TEST_APK_P12_B64", "HUIXIN_TEST_APK_PASSWORD", "HUIXIN_TEST_APK_CERT_SHA256"):
             env.pop(name, None)
-        approval = configure_approval(env, Path(tmp), managed)
-        if approval and (require or direct):
-            raise ValueError("Choose only one payment channel.")
         provider = configure_direct(env, Path(tmp), direct)
         authorization = configure_authorization(env, Path(tmp), provider)
         if require and provider:
             raise ValueError("Choose only one payment channel.")
         key, url, asset = configure(env, Path(tmp), version, require)
         mode = "direct SDK, enrollment checked on device" if provider else (
-            "8-hour manual gateway access" if asset else "no payment gateway")
-        if approval:
-            mode = "native direct checkout, campus enrollment required, no SDK"
+            "8-hour manual gateway access" if asset else "local form checks only, payments disabled")
         print("HuiXin test mode: " + mode, flush=True)
         if provider:
             print("Public registration ID: " + ("configured" if authorization else "SDK managed"), flush=True)
@@ -247,7 +224,7 @@ def build(*, offline=False, require=False, direct=False, managed=False):
         if (metadata.get("applicationId") != APP or len(elements) != 1 or
                 elements[0].get("versionCode") != version or elements[0].get("outputFile") != APK.name):
             raise ValueError("Unexpected test APK identity.")
-        check_archive(APK, key, url, asset, version, provider, authorization, approval)
+        check_archive(APK, key, url, asset, version, provider, authorization)
         digest = hashlib.sha256(APK.read_bytes()).hexdigest()
         APK.with_suffix(".apk.sha256").write_text(digest + "  " + APK.name + "\n", encoding="ascii")
         print("Verified test APK SHA-256 " + digest)
@@ -257,13 +234,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true", help="Use only locally cached Gradle dependencies.")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--checks-only", action="store_true", help="Build offline payment checks without any payment configuration.")
     mode.add_argument("--require-gateway", action="store_true", help="Require an 8-hour gateway grant.")
-    mode.add_argument("--require-approval", action="store_true", help="Require the public profile for native direct checkout.")
     mode.add_argument("--require-direct", action="store_true", help="Require a pinned direct SDK. Never fall back to a gateway or demo.")
     args = parser.parse_args()
     try:
-        build(offline=args.offline, require=args.require_gateway, direct=args.require_direct,
-              managed=args.require_approval)
+        build(offline=args.offline, require=args.require_gateway, direct=args.require_direct, checks_only=args.checks_only)
     except (ValueError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         # Never include environmental values, command output or provider responses in diagnostics.
         reason = str(error) if type(error) is ValueError else type(error).__name__

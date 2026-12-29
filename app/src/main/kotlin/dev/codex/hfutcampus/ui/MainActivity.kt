@@ -1434,9 +1434,16 @@ class MainActivity : Activity() {
                 val time = java.time.Instant.ofEpochMilli(pending.time).atOffset(java.time.ZoneOffset.ofHours(8))
                     .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
                 reviewLine(history, "¥${pending.amount} · $time", "订单号 ${pending.order}\n${CampusRecharge.PENDING}", warning = true)
+                fun currentOrder() = runtime.isConfigured && revision == runtime.configurationRevision() &&
+                    account == runtime.feeProfileKey() && pending in CommunityBudget.awaitingReview(this, account)
+                settingRow(history, "receipt", "在账单中核对", "在本机比对订单号、金额和支出方向", false,
+                    Runnable {}, { row ->
+                        if (currentOrder()) CampusBillPage(this, runtime, navigation, pending).open(row)
+                        else error("订单状态已变化", "请重新打开充值设置。", null)
+                    })
                 settingRow(history, "info", "我已核对账单", "只标记这笔订单，不会发起新扣款", false, Runnable {
                     confirm("确认已核对账单？", "订单 ${pending.order}，金额 ¥${pending.amount}。核对后仍计入 24 小时额度。", "已核对", Runnable {
-                        if (runtime.isConfigured && account == runtime.feeProfileKey()) {
+                        if (currentOrder()) {
                             try {
                                 CommunityBudget.review(this, account, pending)
                                 draw()
@@ -1444,7 +1451,7 @@ class MainActivity : Activity() {
                                 draw()
                                 error("未能标记订单", "订单可能正在提交或状态已变化，请重新核对。", null)
                             }
-                        }
+                        } else error("订单状态已变化", "请重新打开充值设置。", null)
                     })
                 })
             }

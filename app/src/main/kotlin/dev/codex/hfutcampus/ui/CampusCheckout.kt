@@ -181,16 +181,18 @@ internal class CampusCheckout(
                             if (!valid()) { page.dismiss(); return@runOnUiThread }
                             if (receipt.paid) refresh()
                             next(when {
-                                sample && receipt.paid -> "流程通过"
+                                sample && receipt.unknown -> "结果待核对"
+                                sample -> "流程未完成"
                                 receipt.paid -> "充值成功"
                                 receipt.unknown -> "充值待确认"
                                 else -> "充值未完成"
                             }, when {
-                                sample && receipt.paid -> "${approval.destination} · ¥${approval.amount}。已验证密码读取与订单确认，没有创建真实订单或扣款。"
+                                sample && receipt.unknown -> "${approval.destination} · ¥${approval.amount}。样例只收到受理消息。实际缴费遇到这种情况，请先核对账单，避免重复付款。本次没有联网、保存订单或扣款。"
+                                sample -> "请重新进行离线演练。没有创建真实订单或扣款。"
                                 receipt.paid -> "学校已确认这笔充值。余额可能需要一会儿才会更新。"
                                 else -> receipt.status
                             })
-                            page.setWarning(!receipt.paid)
+                            page.setWarning(if (sample) !receipt.unknown else !receipt.paid)
                             if (!sample) receipt.orderId?.let { page.paragraph("订单号 $it", CampusUi.MUTED) }
                             if (!sample && receipt.unknown) page.action("核对订单", false, false) { page.dismiss(); review() }
                             page.action("完成", true, false) { page.dismiss() }

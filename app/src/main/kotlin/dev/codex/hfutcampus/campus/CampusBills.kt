@@ -48,8 +48,24 @@ internal object CampusBills {
         val credit: Boolean get() = (amountCents ?: 0) > 0 && isIncome(type, title)
     }
 
+    enum class Review { ABSENT, MULTIPLE, CHECK_DIRECTION, CHECK_AMOUNT, SAME_DEBIT }
+
     data class Page(val current: Int, val rows: List<Bill>, val total: Long, val size: Int = PAGE_SIZE) {
         val hasNext get() = rows.isNotEmpty() && current < MAX_PAGE && current.toLong() * size < total
+
+        /** A page of card transactions cannot attest to delivery or exclude a later reversal. */
+        fun compare(pending: CommunityBudget.Pending): Review {
+            if (pending.order.isBlank() || pending.cents !in 1..CommunityBudget.MAX_CENTS) return Review.ABSENT
+            val same = rows.filter { it.order == pending.order }
+            if (same.isEmpty()) return Review.ABSENT
+            if (same.size != 1) return Review.MULTIPLE
+            val row = same.single()
+            // Do not infer direction from user-visible free text or an unsigned amount.
+            if (row.type.isEmpty() || !isExpense(row.type, "") || row.amountCents == null || row.amountCents >= 0 ||
+                REVERSAL_MARKERS.any(row.title::contains))
+                return Review.CHECK_DIRECTION
+            return if (row.amountCents == -pending.cents.toLong()) Review.SAME_DEBIT else Review.CHECK_AMOUNT
+        }
     }
 
     fun parse(response: JSONObject, page: Int): Page {
@@ -73,11 +89,22 @@ internal object CampusBills {
             }
             Bill(description.ifEmpty { type.ifEmpty { "校园卡交易" } }, type, signed,
                 row.text("jndatetimeStr", 40), row.text("effectdateStr", 40),
-                CampusApi.field(row, "orderId") ?: CampusApi.field(row, "orderid").orEmpty())
+                orderReference(row))
         }.sortedByDescending { it.transactionTime.ifEmpty { it.postedTime } }
         return Page(page, rows, total, size)
     }
 
+    private fun orderReference(row: JSONObject): String {
+        val names = listOf("orderId", "orderid").filterNot(row::isNull)
+        val references = names.map { key ->
+            val value = CampusApi.field(row, key) ?: return ""
+            if (value != row.opt(key)?.toString()) return ""
+            value
+        }
+        return references.distinct().singleOrNull().orEmpty()
+    }
+
+    private val REVERSAL_MARKERS = listOf("退款", "退费", "退回", "撤销", "冲正", "冲销")
     private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
     private val CONTROL = Regex("[\\p{Cc}]+")
     private fun isIncome(type: String, description: String): Boolean =

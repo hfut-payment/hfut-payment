@@ -15,9 +15,10 @@ import java.util.Locale
 internal class CampusBillPage(
     private val activity: MainActivity,
     private val runtime: CampusRuntime,
-    private val navigation: CampusNavigation
+    private val navigation: CampusNavigation,
+    private val pending: CommunityBudget.Pending? = null
 ) {
-    private val screen = CampusFeePages.Screen(activity, navigation, "校园卡账单")
+    private val screen = CampusFeePages.Screen(activity, navigation, if (pending == null) "校园卡账单" else "核对缴费账单")
     private val content = CampusUi.column(activity)
     private val header = CampusUi.row(activity)
     private val count = text("", 13, CampusUi.MUTED)
@@ -36,8 +37,10 @@ internal class CampusBillPage(
         count.maxLines = 2
         count.ellipsize = TextUtils.TruncateAt.END
         header.addView(count, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(clear, LinearLayout.LayoutParams(dp(44), dp(44)))
-        header.addView(search, LinearLayout.LayoutParams(-2, dp(44)))
+        if (pending == null) {
+            header.addView(clear, LinearLayout.LayoutParams(dp(44), dp(44)))
+            header.addView(search, LinearLayout.LayoutParams(-2, dp(44)))
+        }
         header.addView(refresh, LinearLayout.LayoutParams(dp(44), dp(44)))
         add(screen.body, header, 8)
         add(screen.body, content, 4)
@@ -46,7 +49,7 @@ internal class CampusBillPage(
     }
 
     private fun searchBills() {
-        if (!active || loading || !accountIsCurrent()) return
+        if (pending != null || !active || loading || !accountIsCurrent()) return
         val sheet = activity.sheet("搜索账单", "关键词会发送到校园卡服务。请勿输入学号、密码或付款码。")
         val field = CampusUi.edit(activity).apply {
             hint = "例如 食堂、电费"
@@ -105,7 +108,8 @@ internal class CampusBillPage(
         }, 5, -2)
         add(box, text("正在查询账单…", 14, CampusUi.MUTED), 12, -2)
         screen.scrollTo(0, 0)
-        runtime.requestBills(page, keyword) { result ->
+        // Always compare the order locally. Never put it in the campus search query.
+        runtime.requestBills(page, if (pending == null) keyword else "") { result ->
             if (!active || activity.isDestroyed) return@requestBills
             loading = false
             listOf(refresh, search, clear).forEach { it.isEnabled = accountIsCurrent() }
@@ -125,6 +129,7 @@ internal class CampusBillPage(
 
     private fun render(page: CampusBills.Page) {
         count.text = if (keyword.isEmpty()) "共 ${page.total} 笔" else "「$keyword」\n共 ${page.total} 笔"
+        pending?.let { review(page, it) }
         if (page.rows.isEmpty()) {
             if (page.current == 1 && keyword.isNotEmpty()) {
                 message("没有匹配的账单", "可换个关键词，或清除搜索查看全部记录。")
@@ -164,6 +169,21 @@ internal class CampusBillPage(
         }
     }
 
+    private fun review(page: CampusBills.Page, order: CommunityBudget.Pending) {
+        val hint = when (page.compare(order)) {
+            CampusBills.Review.ABSENT -> "本页未找到相同订单号。流水可能延迟或未提供订单号，请勿重复付款。"
+            CampusBills.Review.MULTIPLE -> "本页有多条同号流水，请逐条核对扣款与退款。"
+            CampusBills.Review.CHECK_DIRECTION -> "找到同号流水，尚不能确认支出。请核对交易类型、金额和退款情况。"
+            CampusBills.Review.CHECK_AMOUNT -> "同号支出金额与订单不符，请核对明细。"
+            CampusBills.Review.SAME_DEBIT -> "本页有一笔订单号和金额相符的支出。请再核实是否退款和实际到账情况。"
+        }
+        val box = card(content, 0, CampusUi.TINT)
+        add(box, text("待核对  ¥${order.amount}", 16, CampusUi.PRIMARY).also(CampusUi::medium), 0)
+        add(box, text("订单号 ${order.order}", 13, CampusUi.INK), 6)
+        add(box, text(hint, 14, CampusUi.INK), 10)
+        add(box, text("仅在本机比对当前页，不会更改订单状态。", 12, CampusUi.MUTED), 8)
+    }
+
     private fun billRow(bill: CampusBills.Bill): View {
         val row = CampusUi.row(activity).apply {
             setPadding(dp(10), dp(12), dp(10), dp(12))
@@ -177,6 +197,9 @@ internal class CampusBillPage(
         }
         row.addView(icon, LinearLayout.LayoutParams(dp(36), dp(36)))
         val labels = CampusUi.column(activity)
+        if (bill.order.isNotEmpty() && bill.order == pending?.order) {
+            labels.addView(text("同一订单号", 12, CampusUi.PRIMARY).also(CampusUi::medium))
+        }
         labels.addView(text(bill.title, 15, CampusUi.INK).also(CampusUi::medium))
         val subtitle = listOf(bill.clock, bill.type).filter(String::isNotEmpty).joinToString(" · ")
         if (subtitle.isNotEmpty()) add(labels, text(subtitle, 12, CampusUi.MUTED), 4)

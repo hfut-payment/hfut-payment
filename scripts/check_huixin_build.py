@@ -13,9 +13,10 @@ import zipfile
 from build_huixin_test import GRANT, SECRET, URL, configure, check_archive, version_code
 from build_huixin_test import configure_direct, DESCRIPTOR, SDK_FILE, SDK_HASH
 from build_huixin_test import configure_authorization, AUTH_ID, AUTH_DIR, AUTH_ASSET
+from build_huixin_test import RETIRED, RETIRED_ASSET, validate_mode
 from huixin_grant import ASSET, LIFETIME, endpoint, issue, verify
 from huixin_gateway import dispatch
-from sign_huixin_test import signing_input, STORE, PASSWORD, CERT, ROOT
+from sign_huixin_test import signing_input, STORE, PASSWORD, CERT, ROOT, _direct_entries
 
 
 class Packaging(unittest.TestCase):
@@ -45,6 +46,31 @@ class Packaging(unittest.TestCase):
             check_archive(self.archive(b"stale"), "", "", None, self.version)
         with self.assertRaises(ValueError):
             configure({}, self.path, self.version, require=True)
+
+    def test_retired_profile(self):
+        for name in RETIRED:
+            for checks in (False, True):
+                with self.assertRaises(ValueError) as rejected:
+                    validate_mode({name: self.key}, checks)
+                self.assertNotIn(self.key, str(rejected.exception))
+        file = self.archive(None)
+        with zipfile.ZipFile(file, "a") as output:
+            output.writestr(RETIRED_ASSET, "{}")
+            output.writestr(DESCRIPTOR, "fixture.Locked")
+        with self.assertRaises(ValueError):
+            check_archive(file, "", "", None, self.version, "fixture.Locked")
+        with self.assertRaises(ValueError):
+            _direct_entries(file)
+
+    def test_form_checks_have_no_payment_configuration(self):
+        validate_mode({}, checks_only=True)
+        for name in (SECRET, URL, SDK_FILE, SDK_HASH, AUTH_ID, GRANT, AUTH_DIR, "HUIXIN_DIRECT_SDK_URL",
+                     "HFUT_HUIXIN_DIRECT_FILE", "HFUT_HUIXIN_DIRECT_HASH"):
+            with self.assertRaises(ValueError) as rejected:
+                validate_mode({name: self.key}, checks_only=True)
+            self.assertNotIn(self.key, str(rejected.exception))
+        with self.assertRaises(ValueError):
+            _direct_entries(self.archive(None))
 
     def sdk_fixture(self, *, aar=False, provider="fixture.Locked", implementation=True):
         binary = io.BytesIO()

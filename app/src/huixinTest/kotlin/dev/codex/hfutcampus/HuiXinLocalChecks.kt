@@ -117,16 +117,26 @@ internal object HuiXinLocalChecks {
             attempt.cancel()
             check(!attempt.confirm { true }.paid)
         }
-        verify("缴费服务回执与单次确认") {
+        verify("缴费回执与单次确认") {
             for ((_, item) in targets) {
                 val test = preview(item, SAMPLE_PIN)
-                check(test.confirm { true }.paid)
+                val receipt = test.confirm { true }
+                check(!receipt.paid && receipt.unknown && receipt.orderId == "demo-order")
                 check(!test.confirm { true }.paid)
             }
-            for (fault in listOf("wrong-target", "unsettled", "rejected", "replayed", "timeout")) {
-                val receipt = preview(approval, SAMPLE_PIN, fault).confirm { true }
-                check(!receipt.paid && receipt.unknown)
-            }
+        }
+        verify("订单号、金额与退款核对") {
+            val order = CommunityBudget.Pending("demo-order", 317, 0)
+            fun review(rows: String) = CampusBills.parse(JSONObject(
+                """{"data":{"total":2,"records":[$rows]}}"""), 1).compare(order)
+            val debit = """{"orderId":"demo-order","turnoverType":"缴费","tranamt":317}"""
+            val refund = """{"orderid":"demo-order","turnoverType":"退款","tranamt":317}"""
+            check(review(debit) == CampusBills.Review.SAME_DEBIT)
+            check(review(debit.replace("317", "318")) == CampusBills.Review.CHECK_AMOUNT)
+            check(review(debit.replace("demo-order", "other")) == CampusBills.Review.ABSENT)
+            check(review(refund) == CampusBills.Review.CHECK_DIRECTION)
+            check(review(JSONObject(debit).put("resume", "缴费冲正").toString()) == CampusBills.Review.CHECK_DIRECTION)
+            check(review("$debit,$refund") == CampusBills.Review.MULTIPLE)
         }
     }
 
@@ -141,51 +151,15 @@ internal object HuiXinLocalChecks {
         return HuiXinGrant.read(JSONObject().put("grant", body + "." + "A".repeat(43)).toString(), app, 1)
     }
 
-    fun preview(approval: Approval, pin: String, fault: String = ""): CampusRecharge.ManualPayment {
+    /** Exercise the same HuiXin forms as the direct client, without an SDK or network. */
+    fun preview(approval: Approval, pin: String): CampusRecharge.ManualPayment {
         check(approval.account == "fixture" && pin == SAMPLE_PIN)
         return CampusRecharge.ManualPayment { alive ->
-            val calls = mutableListOf<String>()
-            val gateway = HuiXinGateway(sampleGrant(), { 1234L }) { _, session, body ->
-                check(session == "fixture" && alive())
-                val operation = body.getString("operation")
-                calls += operation
-                val input = body.getJSONObject("data")
-                check(input.getString("item") == approval.service.item)
-                val data = JSONObject().put("orderid", "demo-order").put("item", approval.service.item)
-                val response = JSONObject().put("requestId", body.get("requestId"))
-                    .put("operation", operation).put("success", true).put("data", data)
-                if (operation == "keyboard") {
-                    check(input.getString("orderid") == "demo-order")
-                    data.put("passwordMap", JSONObject().put("demo-key", "5830179624"))
-                } else {
-                    check(input.getString("service") == approval.service.key &&
-                        input.getString("target") == approval.room && input.getInt("cents") == approval.cents &&
-                        input.getString("account") == approval.account)
-                    data.put("service", approval.service.key).put("target", approval.room)
-                        .put("cents", approval.cents).put("account", approval.account)
-                    if (operation == "settle") {
-                        check(input.getString("orderid") == "demo-order" && input.getString("keyboardId") == "demo-key")
-                        check(input.getString("mappedPassword") == "348290")
-                        data.put("paid", true).put("state", "SETTLED")
-                        when (fault) {
-                            "timeout" -> throw java.net.SocketTimeoutException()
-                            "wrong-target" -> data.put("target", "other")
-                            "unsettled" -> data.put("state", "PENDING")
-                            "rejected" -> response.put("success", false)
-                            "replayed" -> response.put("requestId", "other")
-                        }
-                    } else check(operation == "order")
-                }
-                response
-            }
-            val result = CampusRecharge.placeOrder(HuiXinPaymentChannel(gateway), "fixture", approval,
-                JSONObject().put("account", "fixture"), pin, { check(alive()) }
-            ) { order, send ->
-                check(order == "demo-order")
-                send("fixture")
-            }
-            check(calls == listOf("order", "keyboard", "settle"))
-            result
+            // Only a textual acknowledgement. No independent evidence of settlement in a preview.
+            val fixture = Fixture(approval).apply { result = "unknown" }
+            val receipt = fixture.checkout(alive = alive)
+            check(fixture.acknowledged && fixture.calls == listOf("order", "keyboard", "settle"))
+            receipt
         }
     }
 
@@ -196,34 +170,51 @@ internal object HuiXinLocalChecks {
         var orderResponse = JSONObject("""{"success":true,"data":{"orderid":"demo-order"}}""")
         val keyboardData = JSONObject("""{"passwordMap":{"demo-key":"5830179624"}}""")
         var result = "paid"
+        var acknowledged = false
+            private set
         val calls = mutableListOf<String>()
 
-        fun checkout(doubleTap: Boolean = false): CampusRecharge.Receipt =
-            CampusRecharge.placeOrder(HuiXinPaymentChannel(this), "fixture", expected, destination, "012345", {}) { _, submit ->
+        fun checkout(doubleTap: Boolean = false, alive: () -> Boolean = { true }): CampusRecharge.Receipt =
+            CampusRecharge.placeOrder(HuiXinPaymentChannel(this), "fixture", expected, destination, SAMPLE_PIN,
+                { check(alive()) }) { order, submit ->
+                check(order == "demo-order")
                 val receipt = submit("fixture")
                 if (doubleTap) check(submit("fixture") == CampusRecharge.Confirmation.UNKNOWN)
                 receipt
             }
 
         override fun order(session: String, approval: Approval, destination: JSONObject): JSONObject {
-            check(session == "fixture" && expected == approval && approval.amount == "3.17")
+            check(session == "fixture" && expected == approval)
             check(destination !== this.destination && destination.optString("account") == "fixture")
             calls += "order"
-            destination.put("changed", true)
-            return orderResponse
+            val fields = checkNotNull(HuiXinDirectForms.order(approval, destination))
+            check(fields["tranamt"] == approval.amount && fields["feeitemid"] == approval.service.item)
+            check(JSONObject(fields.getValue("third_party")).getString("myCustomInfo") ==
+                approval.service.comment(approval.room) && !destination.has("myCustomInfo"))
+            val id = HuiXinDirectForms.orderId(orderResponse, approval.service)
+                ?: return JSONObject().put("success", false)
+            return JSONObject().put("success", true).put("data", JSONObject().put("orderid", id))
         }
 
         override fun keyboard(session: String, order: String, service: Service): JSONObject {
-            check(order == "demo-order" && service == expected.service)
+            check(session == "fixture" && order == "demo-order" && service == expected.service)
             calls += "keyboard"
-            return JSONObject().put("success", true).put("data", keyboardData)
+            check(HuiXinDirectForms.keyboard(order, service)["orderid"] == order)
+            val reply = JSONObject().put("success", true).put("data", keyboardData)
+            if (HuiXinDirectForms.keyboardData(reply, order, service) == null) return JSONObject().put("success", false)
+            return reply
         }
 
         override fun settle(session: String, order: String, approval: Approval, keyboardId: String,
                             mappedPassword: String): HuiXinPaymentChannel.Settlement? {
-            check(order == "demo-order" && expected == approval && keyboardId == "demo-key" && mappedPassword == "348290")
+            check(session == "fixture" && order == "demo-order" && expected == approval)
+            val fields = HuiXinDirectForms.confirmation(order, approval.service, keyboardId, mappedPassword)
+            check(fields["orderid"] == order && fields["uuid"] == "demo-key" && fields["password"] == "348290")
             calls += "settle"
             if (result == "timeout") throw java.net.SocketTimeoutException()
+            val reply = JSONObject().put("success", true).put("msg", "演练回执")
+            check(HuiXinDirectForms.acknowledged(reply, order, approval.service))
+            acknowledged = true
             if (result == "unknown") return null
             val settled = when (result) {
                 "amount" -> approval.copy(cents = 318)

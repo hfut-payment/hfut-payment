@@ -1,8 +1,28 @@
 # 应用内直付测试
 
-`2.0.30-beta.5` 新增[无 SDK 直付模式](huixin-approval.md)。由运营方服务保管签名密钥，手机直接向校方提交逐笔授权的交易。校方需要支持本项目的测试协议。两种直付模式均未验证真实扣款，不会跳转外部应用或启用自动充值。
+`2.0.30-beta.6` 仅在 `test/huixin-2.0.30` 更新。**目前没有适用于 payfor 工大的慧新易校签名凭据和已验证的扣款通道。** 填写密钥或授权编号不能单独开通支付。不要把长期支付密钥写进 APK、构建变量或仓库。Android 官方说明了[随包分发密钥的风险](https://developer.android.com/privacy-and-security/risks/hardcoded-cryptographic-secrets)。
 
-以下章节介绍兼容的 beta.4 组件模式。切换到组件或旧网关前请先清空 `HUIXIN_APPROVAL_PROFILE`，避免多个模式混用。
+本版已移除 beta.5 的自建票据协议和服务端依赖。旧的 `approval` 模式和 `HUIXIN_APPROVAL_PROFILE` 会导致构建停止，避免装错测试包。
+
+## 无 SDK 核对三步缴费流程
+
+[表单与响应处理](../../app/src/huixinTest/kotlin/dev/codex/hfutcampus/HuiXinDirectForms.kt)供离线样例和已有直付组件共同使用。按聚在工大的[缴费调用](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/app/src/main/java/com/hfut/schedule/logic/network/repo/HuiXinRepository.kt#L132-L219)核对订单、支付键盘和付款确认。测试仅使用合成数据，不带其他应用的凭据。检查覆盖以下情况。
+
+- 下单需明确成功并返回订单号。出现矛盾的订单号、缴费项目或错误状态时停止。
+- 支付键盘仅接受一组有效映射。校验订单归属，检查有无缺失、重复数字及异常标识。
+- 只有文字或受理消息时不显示到账。提交后结果不明确的订单保留待核对状态，不自动重试。
+- 在「设置 → 充值设置 → 待核对订单 → 在账单中核对」逐页查看校园卡流水。只用现有分页请求，订单号不作为关键词上传。若当前页没有同号流水、金额不符、发生退款或有多笔同号记录，请继续核对学校记录和实际到账。此页不自动修改订单或解除重复付款保护。
+
+**本机构建**可在不含任何缴费配置的环境执行以下命令。生成的测试包可在启动页离线演练。只有进入校园卡功能后才会使用原有校园服务。
+
+```sh
+python scripts/check_huixin_build.py
+python scripts/build_huixin_test.py --checks-only
+```
+
+**GitHub 构建**可在 [huixin-test 环境](https://github.com/hfut-payment/hfut-payment/settings/environments)中将 `HUIXIN_TEST_MODE` 设为 `checks`，清空旧票据配置、组件地址、摘要、授权编号和网关地址。在 [Android release](https://github.com/hfut-payment/hfut-payment/actions/workflows/release.yml) 选择测试分支，不勾选 `signed_candidate`，下载 `payfor-huixin-checks`。此任务不会读取支付密钥。构建直付组件失败时不会改发演练包。
+
+参考项目的[默认校园服务地址](https://github.com/Chiu-xaH/HFUT-Schedule/blob/c61b315534e2bd762565e162e03827252390b95e/network-api/src/main/java/com/hfut/schedule/network/api/model/Constant.kt#L48)使用明文 HTTP。接入无 SDK 实付前，请向服务方确认适用于测试包的 HTTPS 服务地址、移动端签名材料的使用和分发范围、脱敏签名样例、确认与退款的判据。若提供的是允许公开的移动端参数，请与长期签名密钥区分。无需在工单或聊天中提供真实凭据。
 
 ## 使用已有组件打包
 
@@ -74,7 +94,7 @@ python scripts/build_huixin_test.py --require-direct
 | Environment secrets | `HUIXIN_TEST_APK_P12_B64` | 仅含一个测试签名身份和一张自签名证书的 PKCS#12 文件的 Base64 |
 | Environment secrets | `HUIXIN_TEST_APK_PASSWORD` | 该测试密钥库和密钥共用的密码 |
 
-这一步对无 SDK 和组件两种直付测试包生效。签名脚本在构建完成后运行。缺项、指纹不符、与正式版同证书、包名或版本不符、文件校验失败都会停止上传。重签后再次验签并刷新 APK 摘要。若本机构建需使用同一测试证书，可在受控环境准备同名变量，设置 `JAVA_HOME` 和 `ANDROID_HOME`，安装 Android Build Tools 35.0.0，在直付构建成功后运行 `python scripts/sign_huixin_test.py`。
+这一步只对组件直付包生效。签名脚本在构建完成后运行。缺项、指纹不符、与正式版同证书、包名或版本不符、文件校验失败都会停止上传。重签后再次验签并刷新 APK 摘要。若本机构建需使用同一测试证书，可在受控环境准备同名变量，设置 `JAVA_HOME` 和 `ANDROID_HOME`，安装 Android Build Tools 35.0.0，在直付构建成功后运行 `python scripts/sign_huixin_test.py`。
 
 ## 联调与验收
 
@@ -85,7 +105,7 @@ python scripts/build_huixin_test.py --require-direct
 
 ## 兼容 beta.2
 
-手动指定 `HUIXIN_TEST_MODE=gateway` 才会在 Actions 选择此前的测试网关。该模式需要 `HUIXIN_PAYMENT_KEY` 和 `HUIXIN_PAYMENT_URL`。前者只签发 8 小时的网关测试授权。两个变量都不参与直付构建。使用网关模式前须清空直付授权编号。仅运行普通无配置的本机 `assembleHuixinTest` 或无参数构建脚本可测试离线样例。
+手动指定 `HUIXIN_TEST_MODE=gateway` 才会在 Actions 选择此前的测试网关。该模式需要 `HUIXIN_PAYMENT_KEY` 和 `HUIXIN_PAYMENT_URL`。前者只签发 8 小时的网关测试授权。两个变量都不参与直付构建。使用网关模式前须清空组件地址、摘要和直付授权编号。
 
 ### 旧版网关协议
 
