@@ -171,6 +171,8 @@ internal class CampusCheckout(
                             CampusRecharge.Receipt(limit.message.orEmpty())
                         } catch (_: HuiXinPaymentChannel.AccessDenied) {
                             CampusRecharge.Receipt("缴费服务未接受本次授权。请检查有效期或重新登录。")
+                        } catch (failure: HuiXinPaymentChannel.AccountMismatch) {
+                            CampusRecharge.Receipt(failure.message.orEmpty())
                         } catch (_: Exception) {
                             if (runCatching(pending).getOrDefault(true))
                                 CampusRecharge.Receipt(CampusRecharge.PENDING, CampusRecharge.Confirmation.UNKNOWN)

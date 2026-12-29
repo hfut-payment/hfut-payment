@@ -46,12 +46,11 @@ def _run(args, password=None):
 
 
 def _direct_entries(path):
+    from build_huixin_test import check_archive
+    check_archive(path)
     with zipfile.ZipFile(path) as apk:
-        files = apk.namelist()
-        if (files.count(DESCRIPTOR) != 1 or "assets/" + ASSET in files or RETIRED_ASSET in files or
-                files.count("assets/" + AUTH_ASSET) > 1):
-            raise ValueError("Expected a verified direct test build.")
-        return {name: apk.read(name) for name in (DESCRIPTOR, "assets/" + AUTH_ASSET) if name in files}
+        return {name: hashlib.sha256(apk.read(name)).digest() for name in apk.namelist()
+                if name.endswith(".dex") or name == "AndroidManifest.xml"}
 
 
 def _checksum(path):

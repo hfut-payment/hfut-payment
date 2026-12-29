@@ -9,6 +9,7 @@ import org.json.JSONObject
  */
 internal class HuiXinPaymentChannel(private val client: AuthorizedClient) : CampusRecharge.PaymentChannel {
     class AccessDenied : java.io.IOException()
+    class AccountMismatch : IllegalStateException("此安装的直付已绑定首次缴费的手机和校园卡账户，请使用原账户。")
 
     /** Only the host Application in a provisioned build can implement this binding. */
     interface Provider {
